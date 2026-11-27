@@ -499,6 +499,16 @@ Master próbuje w tle przywrócić łączność z modułem w rosnących odstępa
 | Wykrywanie duplikatów (16 &times; 4 B) | ok. 64 B |
 | Liczniki i maski | ok. 30 B |
 
+Pliki: `can-lib.h`, `can-diag-lite.h`, `can-diag-debug.h` (w katalogu głównym repozytorium). Zmierzone na avr-gcc 7.3 (ATmega328P, `-Os`): `can_t` zajmuje 331 B RAM (lite) / 335 B (debug).
+
+Przyjęte w implementacji ustalenia:
+
+- Czas jest liczony 16-bitowo (modulo 65536 ms), `can_tick()` należy wywoływać częściej niż co ok. 5 ms.
+- Okno ACK 15 ms, 4 ponowienia, `HEARTBEAT` co 1 s, utrata modułu po 3,5 s ciszy (mastera po 4 s); wszystkie wartości można nadpisać makrami `CAN_*` przed `#include`.
+- Konflikt adresów jest wykrywany heurystycznie: dwa `HEARTBEAT` tego samego adresu bliżej niż 240 ms. Moduł zostaje wyłączony do wywołania `can_master_release()`.
+- Lista modułów w pamięci nieulotnej jest po stronie aplikacji: master wczytuje ją przez `can_master_set_known()`, a nowe wpisy dostaje w zdarzeniu `CAN_EVT_MODULE_ONLINE`.
+- Sondy odzyskiwania łączności to adresowany `MASTER_READY` (po 1 s, 2 s, 5 s, potem co 5 s); moduł oczekujący odpowiada `SLAVE_READY`.
+
 ### 6.1. Diagnostyka
 
 Diagnostyka ma dwie wersje o tym samym API, wybierane przez podmianę `#include`:
