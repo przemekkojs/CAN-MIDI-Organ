@@ -1,138 +1,188 @@
 # CAN MIDI Board
 
-Projekt jest organową konsolą gry (stołem gry) bazującym na wymianie informacji z pomocą\
-a) protokołu MIDI (informacje dochodzące do instrumentu oraz z niego wychodzące),\
-b) protokołu CAN (wymiana informacji między mikrokontrolerami)
+Projekt jest organową konsolą gry (stołem gry) bazującą na wymianie informacji z pomocą:
 
-Pełna lista urządzeń peryferyjnych została wymieniona w rozdziale 4.
+a) protokołu **MIDI** (informacje dochodzące do instrumentu oraz z niego wychodzące),\
+b) protokołu **CAN** (wymiana informacji między mikrokontrolerami).
+
+Konsola składa się z niezależnych modułów (rejestry, klawiatury, pistony, pomoce, żaluzje i crescendo, prezentacja, dodatki), z których każdy ma własny mikrokontroler. Moduły łączy wspólna magistrala CAN, a centralny moduł (**master**) zamienia zdarzenia z magistrali na komunikaty MIDI i odwrotnie.
+
+Pełna lista urządzeń peryferyjnych znajduje się w rozdziale 8.
+
+## Spis treści
+
+1. [Stadia rozwoju projektu](#1-stadia-rozwoju-projektu)
+2. [Architektura](#2-architektura)
+3. [Schematy](#3-schematy)
+4. [Komunikacja CAN](#4-komunikacja-can)
+5. [Niezawodność i obsługa awarii](#5-niezawodność-i-obsługa-awarii)
+6. [Biblioteka `can-lib`](#6-biblioteka-can-lib)
+7. [Zakres projektu i zastosowania](#7-zakres-projektu-i-zastosowania)
+8. [Pełna lista urządzeń peryferyjnych](#8-pełna-lista-urządzeń-peryferyjnych)
+
+---
 
 ## 1. Stadia rozwoju projektu
 
 ### 1.1. Wersja 0.1
-Była oparta na jednym MCU (Arduino Leonardo), do którego bezpośrednio zostało wpiętych 16 przycisków.
-Pozwalał na komunikację tylko MIDI IN.
+Oparta na jednym MCU (Arduino Leonardo), do którego bezpośrednio wpięto 16 przycisków. Umożliwiała komunikację wyłącznie MIDI IN.
 
 ### 1.2. Wersja 1.0
-Obecnie działająca, oparta na jednym MCU (Arduino Leonardo), ale rozszerzona o komunikację MIDI IN/OUT
-oraz wykorzystanie urządzeń peryferyjnych (MCP2317, potencjometry hallotronowe do żaluzji oraz enkoder A/B
-do wałka Crescendo).
+Obecnie działająca, oparta na jednym MCU (Arduino Leonardo), rozszerzona o komunikację MIDI IN/OUT oraz o urządzenia peryferyjne: ekspandery MCP23017, potencjometry hallotronowe do żaluzji oraz enkoder A/B do wałka Crescendo.
 
 ### 1.3. Wersja 2.0
-Ta, którą chcę rozwinąć teraz. Każda jednostka organów (Ekran LCD, Żaluzje, Crescendo, Rejestry, Pomoce, Pistony),
-ma własny, niezależny mikrokontroler (najprawdopodobniej Arduino NANO). Sieć MCU jest spięta protokołem CAN
-poprzez wykorzystanie modułów MCP2515 oraz MCP2562, które umożliwiają na zamianę protokołu CAN na SPI oraz
-uniezależniają jednostki operacyjne od wykorzystanych modeli MCU.
+Wersja, która jest obecnie rozwijana. Każdy moduł instrumentu ma własny, niezależny mikrokontroler (najprawdopodobniej Arduino Nano). Sieć MCU jest spięta protokołem CAN z wykorzystaniem modułów MCP2515 oraz MCP2562. Zamieniają one CAN na SPI i uniezależniają moduły od zastosowanego modelu MCU.
 
-#### 1.3.1. Architektura docelowa
-1. Mikrokontroler główny - ESP32-S3 - zbiera wszystkie komunikaty, zamienia je na wychodzący sygnał MIDI,
-odbiera sygnały MIDI z hosta oraz synchronizuje MCU w sieci CAN
-2. Warstwa prezentacji - Arduino NANO + Ekran LCD - wyświetla informacje wizualne o stanie instrumentu
-(np. poziomy otwarcia żaluzji, crescendo itd.)
-3. Warstwa ekspresji - Arduino NANO + Potencjometry, Enkoder - zawiera 2 żaluzje ekspresyjne oraz wałek crescendo,
-z kontrolami aktywności oraz kierunku działania
-4. Warstwa przycisków - Arduino NANO + Rejestry przesuwające / MCP23017 - zawiera wszystkie przyciski instrumentu
-oraz zapewnia ich obsługę
-5. Warstwa LED - Arduino NANO + Rejestry przesuwające / MCP23017 - zawiera kontrolki LED, które informują
-dodatkowo o stanie instrumentu
+---
 
-#### 1.3.2. Architektura testowa
-1. Mikrokontroler główny - Arduino NANO - zbiera komunikaty, obsługuje MIDI I/O (poprzez Hairless-MIDISerial)
-2. Warstwa prezentacji - Arduino NANO + Ekran LCD
-3. Warstwa logiki - Arduino NANO + Potencjometry, Enkoder, Rejestry przesuwające / MCP23017 - obsługuje wejściowe
-i wyjściowe urządzenia peryferyjne
+## 2. Architektura
 
-## 2. Schematy
-
-Każdy z mikrokontrolerów domyślnie wykorzystany jest w moduł CAN-SPI, składający się z modułów **MCP2515** oraz **MCP2562**. Szczegóły w dokumentacjach: [MCP2515](https://www.alldatasheet.com/datasheet-pdf/download/166907/MICROCHIP/MCP2515-ISLASHP.html), 
-[MCP2562](https://www.alldatasheet.com/datasheet-pdf/download/1244687/MICROCHIP/MCP2562FD-ESLASHP.html).
-
-Pierwszym elementem brzegowym sieci CAN jest mikrokontroler główny, ostatnim jest warstwa prezentacji - te moduły mają zwarty rezystor 120 &Omega; dostępny na płyce.
-
-Urządzenia przesyłają ustandaryzowane komunikaty, które zostały opisane w rozdziale 3. Każdy z mikrokontrolerów dysponuje własnym,
-niezależnym od innych kodem - w celu rozbudowy urządzenia wystarczy wpinać nowe kontrolery oraz korzystać w ich implementacji z
-już dostępnych sygnałów.
+Każdy z mikrokontrolerów realizuje własną, niezależną funkcję. W celu rozbudowy instrumentu wystarczy wpiąć nowy moduł i w jego implementacji korzystać z już dostępnych komunikatów (rozdział 4).
 
 ### 2.1. Architektura docelowa
 
-Ta część zostanie uzupełniona po odpowiednim przetestowaniu architektury testowej.
+Moduł jest **grupą funkcjonalną**: obejmuje urządzenia wejściowe i ich wyjścia (np. moduł rejestrów obsługuje przyciski rejestrów razem z ich diodami LED).
 
-#### 2.1.1. Mikrokontroler główny
+| Adres | Moduł | MCU | Zadanie |
+|---|---|---|---|
+| `0x0` | **Master** | ESP32-S3 | Zbiera komunikaty z magistrali CAN i zamienia je na wychodzący MIDI. Odbiera MIDI z hosta. Synchronizuje moduły w sieci |
+| `0x1`–`0xE` | Rejestry | Arduino Nano | Przyciski rejestrów + ich diody LED (MCP23017 lub rejestry przesuwne) |
+| | Klawiatury | Arduino Nano | Jeden moduł = jedna klawiatura (manuał lub pedał) |
+| | Pistony | Arduino Nano | Jeden moduł = zestaw pistonów |
+| | Pomoce | Arduino Nano | Przyciski i wskaźniki pomocnicze |
+| | Żaluzje + crescendo | Arduino Nano | Dwie żaluzje ekspresyjne (potencjometry) i wałek crescendo (enkoder) |
+| | Prezentacja | Arduino Nano + LCD | Wyświetla stan instrumentu (patrz 4.6) |
+| | Dodatki | Arduino Nano | Jeden moduł na typ dodatku |
+| `0xF` | *Broadcast* | – | Adres rozgłoszeniowy (nie jest modułem) |
 
-**MCU**: [ESP32-S3](https://www.esp32-s3.com)\
-**Konwerter stanów logicznych 3,3V &lrarr; 5V**: [Konwerter](https://5v3v3.com)
+Adresów modułów podrzędnych jest **14** (`0x1`–`0xE`). Dla dużego, symfonicznego instrumentu (3 manuały + pedał, pomoce, żaluzje) to ok. 10–12 modułów, więc zapas jest wystarczający.
 
-| Urządzenie IN | Pin IN | Urzadzenie OUT | Pin OUT | Uwagi |
-|---------------|--------|----------------|---------|-------|
-||||||
-
-#### 2.1.2. Warstwa prezentacji
-
-**MCU**: [Arduino Nano](https://www.arduinonano.com)\
-**LCD**: [LCD I2C + HD44780](https://lcdi2c.com)
-
-| Urządzenie IN | Pin IN | Urzadzenie OUT | Pin OUT | Uwagi |
-|---------------|--------|----------------|---------|-------|
-||||||
-
-#### 2.1.3. Warstwa ekspresji
-
-**MCU**: [Arduino Nano](https://www.arduinonano.com)
-
-| Urządzenie IN | Pin IN | Urzadzenie OUT | Pin OUT | Uwagi |
-|---------------|--------|----------------|---------|-------|
-||||||
-
-#### 2.1.4. Warstwa przycisków
-
-**MCU**: [Arduino Nano](https://www.arduinonano.com)
-
-| Urządzenie IN | Pin IN | Urzadzenie OUT | Pin OUT | Uwagi |
-|---------------|--------|----------------|---------|-------|
-||||||
-
-#### 2.1.5. Warstwa LED
-
-**MCU**: [Arduino Nano](https://www.arduinonano.com)
-
-| Urządzenie IN | Pin IN | Urzadzenie OUT | Pin OUT | Uwagi |
-|---------------|--------|----------------|---------|-------|
-||||||
+> **[RYSUNEK: schemat blokowy całej sieci CAN – master, moduły, terminatory]**
 
 ### 2.2. Architektura testowa
 
-#### 2.2.1. Mikrokontroler główny
+1. **Mikrokontroler główny** – Arduino Nano – zbiera komunikaty, obsługuje MIDI I/O (przez Hairless-MIDISerial).
+2. **Warstwa prezentacji** – Arduino Nano + ekran LCD.
+3. **Warstwa logiki** – Arduino Nano + potencjometry, enkoder, rejestry przesuwne / MCP23017 – obsługuje wejściowe i wyjściowe urządzenia peryferyjne.
+
+---
+
+## 3. Schematy
+
+Każdy mikrokontroler jest domyślnie wyposażony w moduł CAN-SPI, złożony z **MCP2515** (kontroler CAN, SPI) oraz **MCP2562** (transceiver). Dokumentacje: [MCP2515](https://www.alldatasheet.com/datasheet-pdf/download/166907/MICROCHIP/MCP2515-ISLASHP.html), [MCP2562](https://www.alldatasheet.com/datasheet-pdf/download/1244687/MICROCHIP/MCP2562FD-ESLASHP.html).
+
+### 3.1. Parametry magistrali CAN
+
+| Parametr | Wartość |
+|---|---|
+| Prędkość | 500 kbit/s |
+| Kwarc modułu MCP2515 | 8 MHz |
+| Maksymalna długość magistrali | 1 m |
+| Terminacja | 120 &Omega; na obu końcach |
+| Format ramki | Standardowa (11-bitowy identyfikator), do 8 B danych |
+
+Pierwszym elementem brzegowym sieci jest master, ostatnim moduł prezentacji. Te dwa moduły mają zwarty rezystor 120 &Omega; dostępny na płytce modułu CAN. Wszystkie parametry są wspólne dla całej sieci.
+
+### 3.2. Piny wspólne dla wszystkich modułów (Arduino Nano)
+
+Wszystkie moduły oparte na Nano używają tego samego przypisania pinów dla CAN i adresu, dzięki czemu ten sam układ zworek i okablowania działa w każdym z nich.
+
+| Pin | Funkcja | Uwagi |
+|---|---|---|
+| D2 | INT z MCP2515 | Przerwanie przy odebranej ramce |
+| D10 | CS (MCP2515) | |
+| D11 / D12 / D13 | MOSI / MISO / SCK | SPI do MCP2515 |
+| A4 / A5 | SDA / SCL | I2C: MCP23017, LCD |
+| **D6, D7, D8, D9** | **Adres modułu (bity 0–3)** | Zworki do GND, `INPUT_PULLUP`; odczyt jednorazowy w `setup()` |
+| D3, D4, D5, A0–A3 | Wolne | Do wykorzystania przez funkcję modułu |
+| D0, D1 | Unikać | Serial / USB |
+
+**Adres modułu** to 4 bity: zworka założona (pin zwarty do GND) oznacza `1`. Adres odczytywany jest raz w `setup()`; zmiana zworek wymaga resetu. Adresy `0x0` (master) i `0xF` (broadcast) są niedozwolone – moduł z takim adresem nie startuje i sygnalizuje błąd.
+
+```cpp
+const uint8_t ADDR_PINS[4] = {6, 7, 8, 9};
+uint8_t moduleId = 0;
+for (uint8_t i = 0; i < 4; i++) {
+  pinMode(ADDR_PINS[i], INPUT_PULLUP);
+  if (digitalRead(ADDR_PINS[i]) == LOW) moduleId |= (1 << i);
+}
+```
+
+### 3.3. Architektura docelowa
+
+Ta część zostanie uzupełniona po przetestowaniu architektury testowej.
+
+#### 3.3.1. Master
+
+**MCU**: [ESP32-S3](https://www.esp32-s3.com)\
+**Konwerter stanów logicznych 3,3V &lrarr; 5V**: [Konwerter](https://5v3v3.com)\
+**Diody stanu sieci**: 14 diod LED (jedna na adres modułu): świeci – moduł odpowiada, mruga – trwa retransmisja, nie świeci – moduł niedostępny.
+
+| Urządzenie IN | Pin IN | Urządzenie OUT | Pin OUT | Uwagi |
+|---|---|---|---|---|
+| *do uzupełnienia* | | | | |
+
+#### 3.3.2. Prezentacja
+
+**MCU**: [Arduino Nano](https://www.arduinonano.com)\
+**LCD**: [LCD I2C + HD44780](https://lcdi2c.com), 20&times;4
+
+| Urządzenie IN | Pin IN | Urządzenie OUT | Pin OUT | Uwagi |
+|---|---|---|---|---|
+| *do uzupełnienia* | | | | |
+
+#### 3.3.3. Żaluzje + crescendo
 
 **MCU**: [Arduino Nano](https://www.arduinonano.com)
 
-#### 2.2.2. Warstwa prezentacji
+| Urządzenie IN | Pin IN | Urządzenie OUT | Pin OUT | Uwagi |
+|---|---|---|---|---|
+| *do uzupełnienia* | | | | |
+
+#### 3.3.4. Rejestry, klawiatury, pistony, pomoce, dodatki
+
+**MCU**: [Arduino Nano](https://www.arduinonano.com)
+
+| Urządzenie IN | Pin IN | Urządzenie OUT | Pin OUT | Uwagi |
+|---|---|---|---|---|
+| *do uzupełnienia* | | | | |
+
+### 3.4. Architektura testowa
+
+#### 3.4.1. Mikrokontroler główny
+
+**MCU**: [Arduino Nano](https://www.arduinonano.com)
+
+#### 3.4.2. Warstwa prezentacji
 
 **MCU**: [Arduino Nano](https://www.arduinonano.com)\
 **LCD**: [LCD I2C + HD44780](https://lcdi2c.com)
 
-| Urządzenie IN | Pin IN | Urzadzenie OUT | Pin OUT | Uwagi |
-|---------------|--------|----------------|---------|------ |
-| LCD | VCC | MCU | 5V | Ekran jest zasilany napięciem 5V |
+| Urządzenie IN | Pin IN | Urządzenie OUT | Pin OUT | Uwagi |
+|---|---|---|---|---|
+| LCD | VCC | MCU | 5V | Ekran zasilany napięciem 5V |
 | LCD | GND | MCU | GND | Masa |
 | LCD | SDA | MCU | A4 | A4 na Arduino Nano to SDA |
 | LCD | SCL | MCU | A5 | A5 na Arduino Nano to SCL |
 
-#### 2.2.3. Warstwa logiki
+#### 3.4.3. Warstwa logiki
 
 **MCU**: [Arduino Nano](https://www.arduinonano.com)\
 **Przycisk**: [Przełącznik ON-OFF monostabilny](https://botland.com.pl/przelaczniki-przyciskowe-i-elektryczne/9794-przelacznik-on-off-monostabilny-pbw-12b-2a-250v-5904422314248.html)\
 **LED**: [Dioda LED 5mm biała ciepła clear](https://botland.com.pl/diody-led/545-dioda-led-5mm-biala-ciepla-clear-5szt-5904422372859.html)\
-**Tranzystor NPN**: [Tranzystor BJT NPN BC337](https://www.datasheets.com/multicomp/bc337#datasheet)\
-**MCP 23017**: [MCP 23017](https://botland.com.pl/?controller=attachment&id_attachment=777)\
+**N-MOSFET**: [2N7000](https://botland.com.pl/n-mosfet/8318-tranzystor-n-mosfet-2n7000-10szt-5904422308063.html)\
+**MCP23017**: [MCP23017](https://botland.com.pl/?controller=attachment&id_attachment=777)\
 **Enkoder A/B**: [KY-040](https://botland.com.pl/enkodery/16558-czujnik-obrotu-enkoder-20-impulsow-okystar-ky-040-5904422366278.html)\
 **Potencjometr**: [Potencjometr obrotowy](https://botland.com.pl/potencjometry-obrotowe-suwakowe-i-liniowe/2168-potencjometr-obrotowy-10k-liniowy-1-8w-5904422303716.html)
 
-Można również wymienić odpowiednie podzespoły na:
+Podzespoły można wymienić na:\
 **Enkoder optyczny**: [Incremental Photoelectric Rotary Encoder](https://www.dfrobot.com/product-1601.html)\
 **Potencjometr Halla**: [360 Degree Hall Angle Sensor](https://www.dfrobot.com/product-1553.html)\
-**Przycisk z LED**: [Przycisk Chwilowy Wandaloodporny ON/OFF 5V ziel](https://allegro.pl/produkt/przycisk-chwilowy-wandaloodporny-on-off-5v-ziel-c76dd745-8bc8-429b-b784-0ba2d46b2624?offerId=11552750573)
-**N-MOSFET**: [2N7000](https://botland.com.pl/n-mosfet/8318-tranzystor-n-mosfet-2n7000-10szt-5904422308063.html)
+**Przycisk z LED**: [Przycisk Chwilowy Wandaloodporny ON/OFF 5V ziel](https://allegro.pl/produkt/przycisk-chwilowy-wandaloodporny-on-off-5v-ziel-c76dd745-8bc8-429b-b784-0ba2d46b2624?offerId=11552750573)\
+**Tranzystor BJT NPN** (zamiast MOSFET-a): [BC337](https://www.datasheets.com/multicomp/bc337#datasheet)
 
-Adresowanie MCP 23017:
+Adresowanie MCP23017:
+
 | Adres | A2 | A1 | A0 |
 |-------|----|----|----|
 | 0x20 | GND | GND | GND |
@@ -144,78 +194,88 @@ Adresowanie MCP 23017:
 | 0x26 | 5V | 5V | GND |
 | 0x27 | 5V | 5V | 5V |
 
-| Urządzenie IN | Pin IN | Urzadzenie OUT | Pin OUT | Uwagi |
+| Urządzenie IN | Pin IN | Urządzenie OUT | Pin OUT | Uwagi |
 |---------------|--------|----------------|---------|-------|
-| MCP 23017 | SDA | MCU | A4 | A4 na Arduino Nano to SDA |
-| MCP 23017 | SCL | MCU | A5 | A5 na Arduino Nano to SCL |
-| MCP 23017 | VDD | MCU | 5V ||
-| MCP 23017 | VSS | MCU | GND ||
-| MCP 23017 | RST | MCU | 5V | Przez rezystor 10 kOhm |
-| Enkoder A/B | CLK | MCU | D4 | Podciągany do VCC przez 10 kOhm |
-| Enkoder A/B | DT | MCU | D5 | Podciągany do VCC przez 10 kOhm |
+| MCP23017 | SDA | MCU | A4 | A4 na Arduino Nano to SDA |
+| MCP23017 | SCL | MCU | A5 | A5 na Arduino Nano to SCL |
+| MCP23017 | VDD | MCU | 5V ||
+| MCP23017 | VSS | MCU | GND ||
+| MCP23017 | RST | MCU | 5V | Przez rezystor 10 k&Omega; |
+| Enkoder A/B | CLK | MCU | D4 | Podciągany do VCC przez 10 k&Omega;. Obsługa przez przerwania pin-change (PCINT) |
+| Enkoder A/B | DT | MCU | D5 | Podciągany do VCC przez 10 k&Omega;. Obsługa przez przerwania pin-change (PCINT) |
 | Enkoder A/B | + | MCU | 5V ||
 | Enkoder A/B | GND | MCU | GND ||
 | Potencjometr | + | MCU | 5V ||
-| Potencjometr | A | MCU | A0 | Kabel sygnałowy |
+| Potencjometr | A | MCU | A0 | Przewód sygnałowy |
 | Potencjometr | - | MCU | GND ||
-| Przycisk | A | MCP 23017 | VCC ||
-| przycisk | B | MCP 23017 | GPIO | Dowolny GPIO (A/B, 0-7), równolegle podciągany przez 10 kOhm |
-| Tranzystor NPN | **E**mitter / **S**ource | Układ | GND | LED pobiera dużo prądu, więc są odizolowane od prądu MCU/MCP 23017 |
-| Tranzystor NPN | **B**ase / **G**ate | MCP 23017 | GPIO | Dowolne GPIO (A/B, 0-7), ściągana do masy przez 10 kOhm, szeregowo przez 1 kOhm |
-| Tranzystor NPN | **C**ollector / **D**rain | Układ | 5V | LED pobiera dużo prądu, więc są odizolowane od prądu MCU/MCP 23017 |
-| LED | - | Tranzystor NPN | **C**ollector / **D**rain ||
-| LED | + | Tranzystor NPN | **E**mitter / **S**ource | przez rezystor 100-330 Ohm. Wartość rezystora zależna od LED |
+| Przycisk | A | MCP23017 | GND ||
+| Przycisk | B | MCP23017 | GPIO | Dowolny GPIO (A/B, 0–7), zewnętrzny pull-up 10 k&Omega; do VCC. **Wciśnięty = stan niski (`0`)**, wewnętrzny pull-up MCP23017 nie jest używany |
+| N-MOSFET | **S**ource | Układ | GND | LED pobiera dużo prądu, więc jest odizolowany od zasilania MCU/MCP23017 |
+| N-MOSFET | **G**ate | MCP23017 | GPIO | Dowolny GPIO (A/B, 0–7), przez 1 k&Omega; szeregowo, dodatkowo pull-down 10 k&Omega; do GND |
+| N-MOSFET | **D**rain | LED | − (katoda) ||
+| LED | + (anoda) | Układ | 5V | Przez rezystor 100–330 &Omega;. Wartość zależna od LED |
 
-## 3. Komunikacja CAN
+> **[RYSUNEK: schemat jednego kanału przycisk + LED z MCP23017]**
 
-Urządzenia przesyłają ustandaryzowane komunikaty, których struktura jest niezależna od rodzaju podłączonego urządzenia. Protokół rozróżnia przede wszystkim typ przesyłanych danych, a nie funkcję, jaką dane urządzenie pełni w instrumencie. Dzięki temu możliwe jest podłączanie różnych kontrolerów bez konieczności modyfikowania protokołu dla każdego z nich.
+---
 
-Każda ramka CAN składa się z identyfikatora oraz maksymalnie 8 bajtów danych (`DATA`). Identyfikator CAN zawiera informację o priorytecie transmisji i module wysyłającym, natomiast właściwy typ komunikatu znajduje się w pierwszym bajcie danych.
+## 4. Komunikacja CAN
 
-### 3.1. Identyfikator CAN
+Urządzenia przesyłają ustandaryzowane komunikaty, których struktura nie zależy od rodzaju podłączonego urządzenia. Protokół rozróżnia **typ przesyłanych danych**, a nie funkcję urządzenia w instrumencie. Dzięki temu można podłączać różne kontrolery bez zmian w protokole. Funkcję urządzenia (rejestr, żaluzja, crescendo, …) przypisuje wyłącznie konfiguracja mastera.
 
-Identyfikator CAN ma długość 11 bitów i jest podzielony na dwie części:
+Każda ramka CAN składa się z 11-bitowego identyfikatora i maksymalnie 8 bajtów danych.
 
-| Pole | Rozmiar | Znaczenie |
-|---|---:|---|
-| `PRIORITY` | 3 bity | Priorytet komunikatu (0–7) |
-| `SOURCE_ID` | 8 bitów | Identyfikator modułu wysyłającego (0–255) |
+### 4.1. Identyfikator CAN
 
-Identyfikator jest wyliczany według wzoru:
+Identyfikator zawiera priorytet, nadawcę i adresata:
 
-`CAN_ID = (PRIORITY << 8) | SOURCE_ID`
+| Bity | Pole | Rozmiar | Znaczenie |
+|---|---|---|---|
+| 10–8 | `PRIORITY` | 3 bity | Priorytet komunikatu (0–7, **0 = najwyższy**) |
+| 7–4 | `SOURCE` | 4 bity | Adres modułu wysyłającego |
+| 3–0 | `TARGET` | 4 bity | Adres modułu docelowego (`0xF` = broadcast) |
 
-Niższa wartość identyfikatora oznacza wyższy priorytet transmisji. Dzięki umieszczeniu `SOURCE_ID` w identyfikatorze CAN każdy moduł ma własną przestrzeń identyfikatorów, co pozwala uniknąć sytuacji, w której kilka modułów jednocześnie wysyła różne dane z identycznym identyfikatorem CAN.
+`CAN_ID = (PRIORITY << 8) | (SOURCE << 4) | TARGET`
 
-Przykładowo, moduł o identyfikatorze `0x03`, wysyłający komunikat z priorytetem `1`, otrzymuje identyfikator CAN `0x103`.
+Niższa wartość identyfikatora oznacza wyższy priorytet w arbitrażu magistrali. Ponieważ `SOURCE` jest częścią identyfikatora, dwa różne moduły nigdy nie wysyłają ramek o tym samym identyfikatorze.
 
-### 3.2. Struktura danych
+Adresowanie w identyfikatorze pozwala wykorzystać **filtry sprzętowe MCP2515**: moduł odbiera wyłącznie ramki zaadresowane do siebie i broadcasty, a obce ramki są odrzucane bez angażowania MCU.
 
-Każdy komunikat zawiera wspólny nagłówek oraz dane właściwe dla danego typu komunikatu.
+**Przykład:** moduł `0x3` wysyła do mastera (`0x0`) komunikat o priorytecie 2: `CAN_ID = (2 << 8) | (3 << 4) | 0 = 0x230`.
 
-| DATA | Pole | Znaczenie |
+### 4.2. Struktura danych
+
+| Bajt | Pole | Znaczenie |
 |---|---|---|
-| `DATA 1` | `TARGET_ID` | Identyfikator modułu docelowego |
-| `DATA 2` | `MESSAGE_TYPE` | Rodzaj przesyłanych danych |
-| `DATA 3` | `DEVICE_ID` | Identyfikator urządzenia w obrębie modułu |
-| `DATA 4` | `SEQUENCE` | Numer kolejny komunikatu (0–255) |
-| `DATA 5–8` | `PAYLOAD` | Dane właściwe dla komunikatu |
+| `DATA 1` | `MESSAGE_TYPE` | Rodzaj danych (bity 6–0) + flaga `ACK_REQUEST` (bit 7) |
+| `DATA 2` | `DEVICE_ID` | Identyfikator urządzenia w obrębie modułu |
+| `DATA 3` | `SEQUENCE` | Numer kolejny ramki nadawcy (0–255) |
+| `DATA 4–8` | `PAYLOAD` | Dane właściwe dla typu komunikatu (5 B) |
 
-`SOURCE_ID` – identyfikator modułu wysyłającego, odczytywany z identyfikatora CAN.
+`MESSAGE_TYPE` – bity 6–0 określają typ komunikatu i sposób interpretacji `PAYLOAD`. Bit 7 (`ACK_REQUEST`) ustawiony przez nadawcę oznacza, że wymagane jest potwierdzenie `ACK` (patrz 5.1).
 
-`TARGET_ID` – identyfikator modułu docelowego. Wartość `0xFF` oznacza transmisję rozgłoszeniową (broadcast), czyli komunikat przeznaczony dla wszystkich modułów.
+`DEVICE_ID` – identyfikuje konkretne urządzenie obsługiwane przez moduł (przycisk, klawisz, potencjometr, enkoder itp.). Jeden moduł może obsługiwać do 256 urządzeń.
 
-`MESSAGE_TYPE` – określa rodzaj przesyłanych danych i sposób interpretacji pola `PAYLOAD`.
+`SEQUENCE` – jeden licznik na nadawcę, zwiększany przy każdej nowej ramce. Po osiągnięciu 255 wraca do 0. Retransmisja używa tego samego numeru.
 
-`DEVICE_ID` – identyfikuje konkretne urządzenie obsługiwane przez dany moduł. Przykładowo, jeden moduł może obsługiwać kilka potencjometrów, przycisków lub enkoderów, z których każdy posiada własny identyfikator.
+Wielobajtowe wartości są przesyłane w kolejności **little-endian** (najmłodszy bajt pierwszy).
 
-`SEQUENCE` – numer kolejny komunikatu, zwiększany przy każdej nowej transmisji. Po osiągnięciu wartości 255 licznik wraca do 0.
+### 4.3. Priorytety
 
-`PAYLOAD` – maksymalnie 4 bajty danych, których znaczenie zależy od typu komunikatu.
+Priorytet jest przypisany do typu komunikatu, nie do modułu.
 
-### 3.3. Rodzaje komunikatów
+| Priorytet | Komunikaty |
+|---|---|
+| 0 | Systemowe: `MASTER_READY`, `SYSTEM_READY`, `NACK` |
+| 1 | `ACK` |
+| 2 | `STATE` z klawiatur (nuty) |
+| 3 | `STATE` / `PULSE` z rejestrów, pistonów i pomocy, polecenia `*_SET` i `*_COMMAND` |
+| 4 | `ABSOLUTE` (żaluzje, licznik crescendo) |
+| 5 | `RELATIVE`, `MODULE_STATUS` |
+| 6 | `SLAVE_READY` |
+| 7 | `HEARTBEAT` |
 
-Komunikaty zostały podzielone według charakteru przesyłanych danych. Poniższa tabela przedstawia podstawowy zestaw typów, który można rozszerzać w miarę rozwoju projektu.
+### 4.4. Rodzaje komunikatów
 
 | MESSAGE_TYPE | Nazwa | Znaczenie |
 |---|---|---|
@@ -223,125 +283,248 @@ Komunikaty zostały podzielone według charakteru przesyłanych danych. Poniższ
 | `0x02` | `STATE` | Zmiana stanu logicznego ON/OFF |
 | `0x03` | `ABSOLUTE` | Bezwzględna wartość parametru |
 | `0x04` | `RELATIVE` | Względna zmiana wartości parametru |
-| `0x05` | `MIDI` | Gotowy komunikat MIDI |
+| `0x05` | `MIDI` | Gotowy komunikat MIDI (od hosta, przez mastera, do modułów) |
 | `0x10` | `STATE_SET` | Polecenie ustawienia stanu logicznego |
 | `0x11` | `VALUE_SET` | Polecenie ustawienia wartości parametru |
 | `0x12` | `PULSE_COMMAND` | Polecenie wykonania jednorazowej operacji |
 | `0x20` | `ACK` | Potwierdzenie odebrania i przetworzenia komunikatu |
 | `0x21` | `NACK` | Informacja o błędzie przetwarzania komunikatu |
-| `0x30` | `MODULE_STATUS` | Informacja o stanie modułu |
-| `0x31` | `HEARTBEAT` | Okresowy sygnał obecności modułu |
-| `0x32` | `MASTER_READY` | Informacja o gotowości mastera |
-| `0x33` | `SLAVE_READY` | Informacja o gotowości modułu podrzędnego |
-| `0x34` | `SYSTEM_READY` | Informacja o rozpoczęciu normalnej pracy systemu |
+| `0x30` | `MODULE_STATUS` | Informacja o stanie i błędach modułu |
+| `0x31` | `HEARTBEAT` | Okresowy sygnał obecności |
+| `0x32` | `MASTER_READY` | Master zaczyna inicjalizację |
+| `0x33` | `SLAVE_READY` | Moduł zgłasza gotowość i swoje parametry |
+| `0x34` | `SYSTEM_READY` | Rozpoczęcie normalnej pracy |
 
-#### 3.3.1. PULSE
+Typ można rozszerzać wraz z rozwojem projektu. Kody `0x40`–`0x7F` są zarezerwowane na przyszłe rozszerzenia.
 
-Komunikat służy do przesyłania jednorazowych zdarzeń, które nie wymagają utrzymywania stanu. Może być wykorzystywany np. przez przyciski wywołujące określoną operację.
+#### 4.4.1. PULSE
 
-| DATA 5 | DATA 6–8 |
+Jednorazowe zdarzenie niewymagające utrzymywania stanu.
+
+| DATA 4 | DATA 5–8 |
 |---|---|
-| EVENT_ID | PARAMETER |
+| `EVENT_ID` | `PARAMETER` |
 
-`EVENT_ID` – identyfikator rodzaju zdarzenia.
+`EVENT_ID` – rodzaj zdarzenia. `PARAMETER` – opcjonalne dane dodatkowe.
 
-`PARAMETER` – opcjonalne dane dodatkowe.
+#### 4.4.2. STATE
 
-#### 3.3.2. STATE
+Stan logiczny urządzenia (przycisk, klawisz, rejestr). Wciśnięcie klawisza i jego puszczenie to dwie osobne zmiany stanu. Prędkość uderzenia (velocity) nie jest przesyłana.
 
-Komunikat służy do przesyłania stanu logicznego urządzenia.
-
-| DATA 5 | DATA 6–8 |
+| DATA 4 | DATA 5–8 |
 |---|---|
-| STATE | RESERVED |
+| `STATE` | `RESERVED` |
 
-`STATE` – stan urządzenia: `0` – wyłączone, `1` – włączone.
+`STATE`: `0` – wyłączone, `1` – włączone.
 
-#### 3.3.3. ABSOLUTE
+#### 4.4.3. ABSOLUTE
 
-Komunikat służy do przesyłania bezwzględnej wartości parametru, niezależnej od jego poprzedniego stanu. Może być wykorzystywany np. przez potencjometry, czujniki położenia czy inne kontrolery analogowe.
+Bezwzględna wartość parametru, niezależna od stanu poprzedniego (potencjometry, licznik enkodera, czujniki).
 
-| DATA 5–6 | DATA 7–8 |
+| DATA 4–5 | DATA 6–8 |
 |---|---|
-| VALUE (16-bit) | RESERVED |
+| `VALUE` (16 bit, bez znaku) | `RESERVED` |
 
-`VALUE` – aktualna wartość parametru w zakresie 0–65535.
+`VALUE` – wartość 0–65535.
 
-#### 3.3.4. RELATIVE
+#### 4.4.4. RELATIVE
 
-Komunikat służy do przesyłania zmiany wartości parametru względem poprzedniego stanu. Może być wykorzystywany np. przez enkodery obrotowe.
+Zmiana wartości względem stanu poprzedniego.
 
-| DATA 5–6 | DATA 7–8 |
+| DATA 4–5 | DATA 6–8 |
 |---|---|
-| DELTA (16-bit signed) | RESERVED |
+| `DELTA` (16 bit, ze znakiem) | `RESERVED` |
 
-`DELTA` – liczba kroków lub jednostek zmiany. Wartość dodatnia oznacza zwiększenie parametru, a ujemna jego zmniejszenie.
+`DELTA` – dodatnia oznacza zwiększenie, ujemna zmniejszenie.
 
-#### 3.3.5. MIDI
+#### 4.4.5. MIDI
 
-Komunikat służy do przesyłania gotowych komunikatów MIDI, które mogą zostać bezpośrednio przekazane przez mastera do zewnętrznego interfejsu MIDI.
+Gotowy komunikat MIDI. Moduły wejściowe **nie** wysyłają MIDI (tłumaczenie zdarzeń na MIDI należy do mastera). Typ służy do przekazywania ruchu od hosta, przez mastera, do modułów.
 
-| DATA 5 | DATA 6 | DATA 7 | DATA 8 |
-|---|---|---|---|
-| STATUS | DATA 1 | DATA 2 | LENGTH |
+| DATA 4 | DATA 5 | DATA 6 | DATA 7 | DATA 8 |
+|---|---|---|---|---|
+| `STATUS` | `DATA1` | `DATA2` | `LENGTH` | `RESERVED` |
 
-`STATUS` – bajt statusu komunikatu MIDI.
+`LENGTH` – liczba bajtów komunikatu MIDI (1–3). Dłuższe komunikaty (SysEx) wymagają osobnego mechanizmu i nie wchodzą w zakres tej wersji.
 
-`DATA 1`, `DATA 2` – bajty danych komunikatu MIDI.
+#### 4.4.6. STATE_SET / VALUE_SET / PULSE_COMMAND
 
-`LENGTH` – liczba bajtów komunikatu MIDI (1–3).
+Polecenia z mastera do modułów. Struktura `PAYLOAD` jest taka sama jak w odpowiednich komunikatach zdarzeniowych (`STATE`, `ABSOLUTE`/`RELATIVE`, `PULSE`). Komunikaty zdarzeniowe informują o stanie wykrytym przez moduł, a `*_SET` i `*_COMMAND` nakazują wykonanie operacji. Przykład: master wysyła `STATE_SET` żeby zapalić diodę LED rejestru.
 
-W ten sposób możliwe jest przesyłanie m.in. komunikatów Note On, Note Off, Control Change czy Program Change. Dłuższe komunikaty, takie jak SysEx, wymagają osobnego mechanizmu dzielenia danych na kilka ramek CAN.
+#### 4.4.7. ACK / NACK
 
-#### 3.3.6. STATE_SET / VALUE_SET / PULSE_COMMAND
-
-Komunikaty te służą do przesyłania poleceń z mastera do modułów podrzędnych. Ich struktura danych jest analogiczna do odpowiednich komunikatów zdarzeniowych. Różnica polega na tym, że komunikaty zdarzeniowe informują o stanie lub zmianie wykrytej przez moduł, natomiast komunikaty typu `*_SET` i `*_COMMAND` nakazują wykonanie określonej operacji.
-
-Przykładowo, master może wysłać `STATE_SET` w celu włączenia diody LED albo `VALUE_SET` w celu ustawienia wartości wyjścia sterowanego przez dany moduł.
-
-### 3.4. Potwierdzanie transmisji
-
-W celu zapewnienia poprawności komunikacji przewidziano komunikaty `ACK` oraz `NACK`.
-
-`ACK` – potwierdzenie poprawnego odebrania i przetworzenia komunikatu przez moduł docelowy.
-
-`NACK` – informacja o błędzie, np. nieobsługiwanym poleceniu, nieprawidłowym identyfikatorze urządzenia lub błędnych danych.
-
-| DATA 5 | DATA 6 | DATA 7–8 |
+| DATA 4 | DATA 5 | DATA 6–8 |
 |---|---|---|
-| ACKED_TYPE | STATUS | RESERVED |
+| `ACKED_TYPE` | `STATUS` | `RESERVED` |
 
-`ACKED_TYPE` – typ komunikatu, którego dotyczy potwierdzenie.
+Potwierdzenie jest wysyłane z modułu docelowego do nadawcy: `SOURCE` i `TARGET` są zamienione, a `SEQUENCE` i `DEVICE_ID` kopiowane z potwierdzanej ramki.
 
-`STATUS` – kod wyniku przetwarzania komunikatu.
+| `STATUS` | Nazwa | Rodzaj | Znaczenie |
+|---|---|---|---|
+| `0x00` | `OK` | ACK | Przetworzono |
+| `0x01` | `DUPLICATE` | ACK | Operacja już wykonana (retransmisja), nie wykonano jej ponownie |
+| `0x10` | `UNKNOWN_TYPE` | NACK | Nieobsługiwany `MESSAGE_TYPE` |
+| `0x11` | `UNKNOWN_DEVICE` | NACK | Nieistniejący `DEVICE_ID` w tym module |
+| `0x12` | `INVALID_PAYLOAD` | NACK | Dane poza zakresem lub w złym formacie |
+| `0x13` | `BUSY` | NACK | Moduł chwilowo zajęty – spróbuj później |
+| `0x14` | `NOT_READY` | NACK | Moduł przed `SYSTEM_READY` |
+| `0xFF` | `UNSPECIFIED` | NACK | Inny błąd |
 
-Potwierdzenie jest wysyłane z modułu docelowego do modułu, który zainicjował transmisję. W tym celu `SOURCE_ID` i `TARGET_ID` zostają zamienione miejscami, a numer `SEQUENCE` pozostaje taki sam jak w potwierdzanym komunikacie.
+`BUSY` i `NOT_READY` są błędami przejściowymi (nadawca ponawia próbę). Pozostałe są trwałe: nadawca porzuca ramkę i zgłasza błąd (zwykle niezgodność konfiguracji).
 
-Nie wszystkie komunikaty wymagają potwierdzenia. W szczególności częste aktualizacje wartości potencjometrów nie powinny generować osobnego potwierdzenia dla każdej ramki. W przypadku komunikatów, których utrata mogłaby prowadzić do nieprawidłowego działania systemu, np. poleceń sterujących lub zdarzeń inkrementalnych, można zastosować potwierdzanie i retransmisję.
+#### 4.4.8. Komunikaty zarządzania
 
-Należy przy tym rozróżnić sprzętowe potwierdzenie CAN od potwierdzenia aplikacyjnego. Mechanizm sprzętowy informuje jedynie, że przynajmniej jeden węzeł poprawnie odebrał ramkę. Nie gwarantuje natomiast, że właściwy moduł docelowy ją przetworzył.
+| Komunikat | DATA 4 | DATA 5 | DATA 6 | DATA 7 | DATA 8 |
+|---|---|---|---|---|---|
+| `MASTER_READY` / `SYSTEM_READY` | `PROTOCOL_VERSION` | `RESERVED` | | | |
+| `SLAVE_READY` | `MODULE_TYPE` | `PROTOCOL_VERSION` | `DEVICE_COUNT` | `FLAGS` | `RESERVED` |
+| `HEARTBEAT` | `MODULE_STATE` | `ERROR_FLAGS` | `RESERVED` | | |
+| `MODULE_STATUS` | `ERROR_CODE` | `DETAIL` | `RESERVED` | | |
 
-`SEQUENCE` umożliwia identyfikowanie retransmitowanych komunikatów i wykrywanie duplikatów. Moduł docelowy powinien zapamiętywać ostatnio przetworzone numery sekwencyjne dla poszczególnych źródeł i urządzeń, aby ponowne odebranie tej samej operacji nie powodowało jej wielokrotnego wykonania.
+`MODULE_STATE` – `0` inicjalizacja, `1` oczekiwanie na mastera, `2` praca, `3` błąd.
 
-### 3.5. Inicjalizacja i synchronizacja modułów
+**Typy modułów** (`MODULE_TYPE`):
 
-Po uruchomieniu systemu master rozpoczyna procedurę inicjalizacji, wysyłając komunikat `MASTER_READY`. Moduły podrzędne odpowiadają komunikatem `SLAVE_READY`, informując o swojej gotowości do pracy.
+| Kod | Moduł |
+|---|---|
+| `0x01` | Rejestry |
+| `0x02` | Klawiatura |
+| `0x03` | Pistony |
+| `0x04` | Pomoce |
+| `0x05` | Żaluzje + crescendo |
+| `0x06` | Prezentacja |
+| `0x0F` | Dodatki |
 
-Master weryfikuje odpowiedzi i zapisuje informacje o dostępności poszczególnych modułów. W przypadku braku odpowiedzi ponawia próbę komunikacji. Po zakończeniu inicjalizacji wysyła `SYSTEM_READY`, informując wszystkie moduły o możliwości rozpoczęcia normalnej pracy.
+### 4.5. Przetwarzanie danych w modułach
 
-Komunikaty inicjalizacyjne powinny być ponawiane okresowo, aby moduł uruchomiony z opóźnieniem również mógł dołączyć do sieci. W normalnej pracy moduły mogą dodatkowo wysyłać okresowe komunikaty `HEARTBEAT` lub `MODULE_STATUS`, umożliwiające monitorowanie ich dostępności.
+Moduł wejściowy odpowiada za lokalną obsługę urządzeń, filtrację i przygotowanie danych:
 
-### 3.6. Przetwarzanie danych
+- **Przyciski i klawisze** – eliminacja drgań styków, wysyłanie `STATE` przy każdej zmianie.
+- **Potencjometry** – wysyłanie `ABSOLUTE` dopiero po przekroczeniu progu zmiany wartości.
+- **Enkoder crescendo** – wałek obraca się w nieskończoność, więc moduł wysyła **bezwzględny, zawijany licznik** (`ABSOLUTE`, 16 bit), obsługiwany przerwaniami pin-change. Master wylicza z różnicy kierunek zmiany (+/−). Zgubiona ramka nie powoduje dryfu, bo kolejna niesie pełną informację.
 
-Każdy mikrokontroler realizuje własną, niezależną funkcję. Moduł odczytujący urządzenia wejściowe odpowiada za ich lokalną obsługę, filtrację i przygotowanie danych do transmisji. Przykładowo, potencjometr powinien wysyłać aktualizację dopiero po przekroczeniu ustalonego progu zmiany wartości, natomiast enkoder powinien samodzielnie eliminować drgania styków i przesyłać zagregowaną liczbę wykonanych kroków wraz z kierunkiem zmiany.
+Master interpretuje komunikaty na podstawie swojej konfiguracji i zamienia je na MIDI. Moduły nie znają funkcji obsługiwanych urządzeń; przypisanie przycisku do rejestru, żaluzji czy crescendo odbywa się wyłącznie w konfiguracji mastera. W celu dodania urządzeń wystarczy podłączyć nowy moduł, ustawić mu unikalny adres zworkami i zdefiniować identyfikatory jego urządzeń. Nie trzeba modyfikować innych modułów ani definiować nowych typów komunikatów.
 
-Master odbiera komunikaty, interpretuje je na podstawie konfiguracji systemu i przekształca na odpowiednie komunikaty MIDI. Dzięki temu moduły podrzędne nie muszą znać funkcji, jaką pełnią obsługiwane przez nie urządzenia w instrumencie. Przypisanie konkretnego kontrolera do rejestru, żaluzji, crescendo czy innej funkcji odbywa się centralnie, w konfiguracji mastera.
+### 4.6. Moduł prezentacji
 
-Takie rozwiązanie pozwala na niezależną rozbudowę systemu. W celu dodania kolejnych urządzeń wystarczy podłączyć nowy moduł, nadać mu unikalny `SOURCE_ID` oraz przypisać identyfikatory obsługiwanych urządzeń. Nie ma konieczności modyfikowania pozostałych modułów ani definiowania nowych komunikatów CAN dla każdej funkcji instrumentu.
+Moduł prezentacji pracuje na **danych**, nie na gotowym obrazie. Master wysyła surowe wartości, a moduł sam decyduje, jak je pokazać. Dzięki temu wyświetlacz można wymienić bez zmiany protokołu. Wartości są niezależne: wyświetlacz obsługuje to, co przyszło.
 
-## 4. Zastosowania
-Projekt może stanowić doskonałą bazę rozwojową dla dowolnego elektrycznego stołu gry - umożliwia przetwarzanie dowolnych komunikatów MIDI oraz
-rozszerzalność o inne moduły ze względu na obecność protokołu CAN. W celu integracji z zewnętrznym stołem gry wystarczy stworzyć sterownik, który
-przetworzy komunikaty MIDI na faktyczne dane do elektromagnesów - to jednak materiał na osobny projekt.
+| `DEVICE_ID` | Parametr | Komunikat | Wartość | Potwierdzenie |
+|---|---|---|---|---|
+| 1 | Aktywna kombinacja | `VALUE_SET` | numer | tak |
+| 2 | Przygotowana kombinacja | `VALUE_SET` | numer | tak |
+| 3 | Crescendo | `RELATIVE` | kierunek: dodatni = +, ujemny = − | nie |
+| 4 | Żaluzja 1 | `ABSOLUTE` | 0–65535 | nie |
+| 5 | Żaluzja 2 | `ABSOLUTE` | 0–65535 | nie |
 
-## 5. Pełna lista urządzeń peryferyjnych
+Crescendo pokazuje wyłącznie kierunek zmiany, ponieważ wałek obraca się bez końca. Master wysyła wartość tylko przy jej zmianie. Wszystkie pozostałe informacje (rejestry, pistony, pomoce) są sygnalizowane diodami LED lub innymi wskaźnikami.
+
+> **[RYSUNEK: układ ekranu 20×4 z parametrami z tabeli]**
+
+### 4.7. Inicjalizacja i synchronizacja
+
+1. Po uruchomieniu master wysyła `MASTER_READY` (broadcast) i powtarza go co ok. 1 s.
+2. Każdy moduł odpowiada `SLAVE_READY` do mastera z typem, wersją protokołu i liczbą urządzeń. Master potwierdza `ACK`. Moduł uruchomiony później sam wysyła `SLAVE_READY` co kilka sekund, aż master odpowie.
+3. Master rejestruje moduł w swojej liście (adres → typ, w pamięci nieulotnej), a następnie **wysyła mu cały aktualny stan**.
+4. Master czeka **3 s** na moduły z zapisanej listy, po czym wysyła `SYSTEM_READY` (broadcast). **Do tego momentu instrument nie reaguje na nic.** Moduł dołączający później otrzymuje stan i `SYSTEM_READY` jednym ciągiem.
+5. W normalnej pracy każdy moduł wysyła `HEARTBEAT` do mastera co ok. 1 s, a master wysyła `HEARTBEAT` broadcastem.
+
+Stan sieci pokazuje master 14 diodami LED (patrz 3.3.1). Moduł prezentacji może w trakcie startu pokazać własny komunikat (np. „STARTING"), ustawiony w jego kodzie niezależnie od mastera.
+
+Master ostrzega o konfliktach w trzech sytuacjach:
+
+- brakuje modułu, który był na liście przy poprzednim starcie (tylko ostrzeżenie),
+- dwa moduły zgłaszają ten sam adres (oba pozostają wyłączone),
+- typ zgłoszony różni się od typu zapisanego dla adresu (moduł pozostaje wyłączony do wyjaśnienia).
+
+---
+
+## 5. Niezawodność i obsługa awarii
+
+### 5.1. Potwierdzanie
+
+Potwierdzenie ustawia nadawca per ramka, bitem `ACK_REQUEST` w `MESSAGE_TYPE`.
+
+- **Z potwierdzeniem**: wszystkie zdarzenia i polecenia (wciśnięcie i puszczenie przycisku lub klawisza, `STATE`, `PULSE`, `*_SET`, `*_COMMAND`, `SLAVE_READY`). Zgubienie wciśnięcia lub puszczenia jest niedopuszczalne.
+- **Bez potwierdzenia**: dane ciągłe (potencjometry, enkodery, `HEARTBEAT`) oraz komunikaty broadcast. Utratę leczy następna próbka.
+
+Mechanizm sprzętowy CAN informuje wyłącznie, że ramkę odebrał co najmniej jeden węzeł, więc nie zastępuje potwierdzenia aplikacyjnego.
+
+### 5.2. Retransmisja i duplikaty
+
+1. Nadawca wysyła ramkę z nowym `SEQUENCE` i czeka na `ACK` z tym samym numerem.
+2. Brak `ACK` w ciągu 10–20 ms powoduje ponowienie z **tym samym** `SEQUENCE`, maksymalnie 3–5 razy.
+3. Odbiorca, który dostaje duplikat, odsyła `ACK` (`DUPLICATE`), ale nie wykonuje operacji ponownie. W tym celu pamięta ostatnio przetworzone numery `SEQUENCE` dla każdego nadawcy.
+4. Zdarzenia z jednego urządzenia (`DEVICE_ID`) nie mogą się wyprzedzać: kolejna ramka z tego urządzenia czeka na `ACK` poprzedniej. Dzięki temu puszczenie klawisza nigdy nie dotrze przed jego wciśnięciem.
+5. Jeśli bufor ramek oczekujących jest pełny, nowa ramka jest odrzucana i generowane jest zdarzenie przepełnienia.
+
+### 5.3. Wykrywanie awarii
+
+- **Szybka ścieżka:** wyczerpanie ponowień przy `ACK` oznacza moduł jako niedostępny.
+- **Wolna ścieżka:** brak trzech kolejnych `HEARTBEAT` modułu oznacza niedostępność (dotyczy też modułów niewysyłających zdarzeń, np. prezentacji).
+- Moduł, który przez kilka sekund nie słyszy `HEARTBEAT` mastera, uznaje go za niedostępny i przechodzi w stan oczekiwania.
+
+### 5.4. Reakcja na utratę modułu
+
+Wszystkie ramki oczekujące na potwierdzenie od niedostępnego modułu są porzucane. Master reaguje zależnie od modułu:
+
+| Moduł | Reakcja mastera |
+|---|---|
+| Klawiatura | `Note Off` dla wszystkich nut tej klawiatury |
+| Żaluzje | Zachowana ostatnia wartość |
+| Crescendo | Stopień wraca do zera (rejestry zostają) |
+| Rejestry, pistony | Stan zostaje bez zmian |
+| Moduły wyjściowe (LED, LCD) bez mastera | Wyjścia wygaszone lub ustawione na wartość domyślną |
+
+### 5.5. Odzyskiwanie łączności
+
+Master próbuje w tle przywrócić łączność z modułem w rosnących odstępach (np. 1 s, 2 s, 5 s, a dalej co 5 s), aby nie obciążać magistrali. Moduł oczekujący sam wysyła `SLAVE_READY`. Po odzyskaniu łączności master wysyła modułowi **cały aktualny stan** (zawsze, dla każdego typu modułu), a moduł wejściowy wysyła aktualny stan swoich wejść. Oznacza to, że klawisz trzymany w chwili powrotu klawiatury zostanie zagrany od nowa.
+
+---
+
+## 6. Biblioteka `can-lib`
+
+`can-lib.h` realizuje protokół z rozdziałów 4 i 5 i jest wspólna dla wszystkich modułów.
+
+- **Czysty C**, w postaci headers-only, bez zależności od Arduino. Działa na Nano, ESP32-S3 i da się testować na komputerze.
+- **Pełny silnik niezawodności**: numeracja `SEQUENCE`, oczekiwanie na `ACK`, retransmisje, wykrywanie duplikatów, `HEARTBEAT`, inicjalizacja. Aplikacja wywołuje w pętli funkcję `tick` z aktualnym czasem i odbiera zdarzenia przez callback.
+- **Brak zależności sprzętowych**: wysłanie ramki CAN, odczyt czasu (ms) i odbiornik zdarzeń diagnostycznych są przekazywane do biblioteki jako wskaźniki na funkcje. Biblioteka nie zawiera `printf`, `Serial`, SPI ani `millis()`.
+- **Statyczne bufory**, bez `malloc`. Rozmiary są stałymi czasu kompilacji (np. `CAN_TX_PENDING`, domyślnie 8; master może ustawić więcej).
+- **Budżet pamięci** dla Arduino Nano: cel to nie więcej niż ok. 300 B RAM biblioteki (sumaryczne zużycie RAM szkicu poniżej 70%).
+
+| Element | Rozmiar (szacunek) |
+|---|---|
+| Ramki czekające na `ACK` (8 &times; ok. 14 B) | ok. 112 B |
+| Tablica modułów (16 &times; ok. 6 B) | ok. 96 B |
+| Wykrywanie duplikatów (16 &times; 4 B) | ok. 64 B |
+| Liczniki i maski | ok. 30 B |
+
+### 6.1. Diagnostyka
+
+Diagnostyka ma dwie wersje o tym samym API, wybierane przez podmianę `#include`:
+
+| Plik | Zawartość |
+|---|---|
+| `can-diag-lite.h` | Dwie 16-bitowe maski: „moduł odpowiada" i „trwa retransmisja" (bit = adres). MCU sam decyduje, jak je pokazać (np. 14 diod w masterze) |
+| `can-diag-debug.h` | Pełne zdarzenia: wysłano, odebrano, `ACK`/`NACK` z kodem, ponowienie, utrata modułu, konflikt adresów, przepełnienie |
+
+Biblioteka przekazuje zdarzenia jako struktury (kod, źródło, cel, typ, status), a ich formatowanie i wyświetlanie należy do MCU.
+
+---
+
+## 7. Zakres projektu i zastosowania
+
+Projekt może być bazą rozwojową dla dowolnego elektrycznego stołu gry. Umożliwia przetwarzanie dowolnych komunikatów MIDI i rozszerzanie o kolejne moduły dzięki protokołowi CAN. Do integracji z zewnętrznym stołem gry wystarczy sterownik, który zamieni komunikaty MIDI na dane dla elektromagnesów, co jest materiałem na osobny projekt.
+
+**Poza zakresem tej wersji:**
+
+- pamięć kombinacji rejestrów (zbierane są tylko numery: aktywnej i przygotowanej kombinacji),
+- prędkość uderzenia (velocity),
+- komunikaty SysEx,
+- sterowanie elektromagnesami instrumentu.
+
+---
+
+## 8. Pełna lista urządzeń peryferyjnych
+
+*Do uzupełnienia.*
