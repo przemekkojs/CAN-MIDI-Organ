@@ -20,5 +20,11 @@ bool tcan_receive(can_frame_t *f);
 // Hooki can-lib
 int tcan_send(const can_frame_t *f, void *user);
 uint32_t tcan_now(void *user);
+// Diagnostyka: liczniki błędów TEC/REC, flagi EFLG, CANSTAT oraz liczniki ramek.
+void tcan_diag(uint8_t *tec, uint8_t *rec, uint8_t *eflg, uint8_t *canstat);
+extern uint16_t tcan_tx_count;      // ramki przyjęte do bufora nadawczego
+extern uint16_t tcan_tx_busy;       // odmowy: wszystkie bufory zajęte
+extern uint16_t tcan_last_rx_id;    // identyfikator ostatniej odebranej ramki
+
 // Adres modułu ze zworek D6-D9 (zwarte do GND = 1), odczyt jednorazowy.
 uint8_t tcan_read_module_address();

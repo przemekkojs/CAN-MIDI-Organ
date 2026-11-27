@@ -21,6 +21,8 @@
 #define REG_RXM0       0x20
 #define REG_RXM1       0x24
 
+uint16_t tcan_tx_count, tcan_tx_busy, tcan_last_rx_id;
+
 static const SPISettings spiCfg(4000000, MSBFIRST, SPI_MODE0);
 
 static inline void sel()   { SPI.beginTransaction(spiCfg); digitalWrite(PIN_CAN_CS, LOW); }
@@ -108,6 +110,7 @@ bool tcan_receive(can_frame_t *f)
     if (sidl & 0x08) return false;      // ramka rozszerzona - ignoruj
     f->id = (uint16_t)(((uint16_t)sidh << 3) | (sidl >> 5));
     f->len = dlc;
+    tcan_last_rx_id = f->id;
     return true;
 }
 
@@ -120,7 +123,7 @@ int tcan_send(const can_frame_t *f, void *user)
     if (!(s & 0x04)) n = 0;        // TXB0REQ
     else if (!(s & 0x10)) n = 1;   // TXB1REQ
     else if (!(s & 0x40)) n = 2;   // TXB2REQ
-    else return 1;                 // wszystkie bufory zajęte
+    else { tcan_tx_busy++; return 1; }   // wszystkie bufory zajęte
 
     sel();
     SPI.transfer(MCP_LOAD_TX | (n << 1));
@@ -132,7 +135,16 @@ int tcan_send(const can_frame_t *f, void *user)
     desel();
 
     sel(); SPI.transfer(MCP_RTS | (1 << n)); desel();
+    tcan_tx_count++;
     return 0;
+}
+
+void tcan_diag(uint8_t *tec, uint8_t *rec, uint8_t *eflg, uint8_t *canstat)
+{
+    *tec = rd(0x1C);
+    *rec = rd(0x1D);
+    *eflg = rd(0x2D);
+    *canstat = rd(REG_CANSTAT);
 }
 
 uint32_t tcan_now(void *user)

@@ -12,6 +12,10 @@
 #define TEST_ADDR_LOGIC          0x1
 #define TEST_ADDR_PRESENTATION   0x2
 
+// LED: 0 = LED świeci przy stanie wysokim GPB (bramka MOSFET), 1 = LED podpięty bezpośrednio
+// do GPB (katoda), świeci przy stanie niskim
+#define TEST_LED_ACTIVE_LOW      0
+
 // Urządzenia I2C
 #define TEST_MCP_I2C_ADDR        0x20   // MCP23017, A0-A2 do GND
 #define TEST_LCD_I2C_ADDR        0x27   // typowo 0x27 lub 0x3F

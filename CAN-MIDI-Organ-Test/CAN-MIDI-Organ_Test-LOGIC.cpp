@@ -78,7 +78,7 @@ static uint8_t mcp_read(uint8_t reg)
     return (uint8_t)Wire.read();
 }
 
-static void leds_apply() { mcp_write(MCP_OLATB, leds); }
+static void leds_apply() { mcp_write(MCP_OLATB, TEST_LED_ACTIVE_LOW ? (uint8_t)~leds : leds); }
 
 // --- CAN -------------------------------------------------------------------
 

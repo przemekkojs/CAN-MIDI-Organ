@@ -58,8 +58,8 @@ static void draw_swell(uint8_t row, uint8_t n)
 static void draw_waiting()
 {
     lcd.clear();
-    lcd.setCursor(0, 1);
-    lcd.print(F("WAITING FOR MASTER"));
+    lcd.setCursor(0, 3);
+    lcd.print(F("WAIT MASTER"));
 }
 
 static void draw(uint8_t rows)
@@ -153,9 +153,20 @@ void loop_PRESENTATION()
     }
     if (!mode && (uint16_t)(now - t_rx) >= 500) {   // diagnostyka: liczba odebranych ramek
         t_rx = now;
+        uint8_t tec, rec, ef, cs;
+        tcan_diag(&tec, &rec, &ef, &cs);
+        lcd.setCursor(0, 0);
+        lcd.print(F("RX:")); print_pad(rx_count, 5);
+        lcd.print(F(" TX:")); print_pad(tcan_tx_count, 5);
+        lcd.setCursor(0, 1);
+        lcd.print(F("BUSY:")); print_pad(tcan_tx_busy, 5);
+        lcd.print(F(" ID:")); lcd.print(tcan_last_rx_id, HEX); lcd.print(F("  "));
+        lcd.setCursor(0, 2);
+        lcd.print(F("TEC:")); print_pad(tec, 3);
+        lcd.print(F(" REC:")); print_pad(rec, 3);
+        lcd.print(F(" E:")); lcd.print(ef, HEX); lcd.print(F(" "));
         lcd.setCursor(0, 3);
-        lcd.print(F("RX FRAMES: "));
-        print_pad(rx_count, 5);
+        lcd.print(F("WAIT MASTER S:")); lcd.print(cs, HEX); lcd.print(F(" "));
     }
     if (mode && dirty && (uint16_t)(now - t_draw) >= 40) {
         t_draw = now;
