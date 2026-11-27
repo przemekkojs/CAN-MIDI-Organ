@@ -205,7 +205,11 @@ void setup_MASTER()
 void loop_MASTER()
 {
     can_frame_t f;
-    while (tcan_receive(&f)) can_on_frame(&can, &f);
+
+    while (tcan_receive(&f)) {        
+        can_on_frame(&can, &f);
+    }
+
     midi_poll();
     can_tick(&can, millis());
     push_registers();

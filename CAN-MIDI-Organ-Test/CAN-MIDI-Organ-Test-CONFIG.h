@@ -6,7 +6,7 @@
 #include <Arduino.h>
 
 // M (Master) or P (Presentation) or L (Logic)
-#define MODE 'L'
+#define MODE 'M'
 
 // Adresy modułów (zworki D6-D9 w modułach; master ma stały adres 0x0)
 #define TEST_ADDR_LOGIC          0x1
