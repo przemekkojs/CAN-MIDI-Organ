@@ -1,13 +1,12 @@
 /*
- * Projekt testowy
+ * Projekt testowy (README 2.2): trzy Arduino Nano połączone CAN (MCP2515).
+ * Rolę wybiera MODE w CAN-MIDI-Organ-Test-CONFIG.h.
  */
 
+#include "CAN-MIDI-Organ-Test-CONFIG.h"
 #include "CAN-MIDI-Organ-Test-MASTER.h"
-#include "CAN-MIDI-Organ-Test-PRESENTATION.h"
+#include "CAN-MIDI-ORGAN-Test-PRESENTATION.h"
 #include "CAN-MIDI-Organ-Test-LOGIC.h"
-
-// M (Master) or P (Presentation) or L (Logic)
-#define MODE 'M'
 
 void setup() {
     #if MODE == 'M'
