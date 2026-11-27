@@ -8,6 +8,10 @@
 // M (Master) or P (Presentation) or L (Logic)
 #define MODE 'M'
 
+// 1 = can-lib z pełną diagnostyką (can-diag-debug.h); master wypisuje zdarzenia CAN na Serial
+// (UWAGA: tekst miesza się z MIDI - tylko do debugowania). 0 = wersja lite.
+#define TEST_CAN_DEBUG 1
+
 // Adresy modułów (zworki D6-D9 w modułach; master ma stały adres 0x0)
 #define TEST_ADDR_LOGIC          0x1
 #define TEST_ADDR_PRESENTATION   0x2

@@ -11,6 +11,9 @@
 #define CAN_TX_PENDING 12   // master obsługuje więcej ramek oczekujących
 #endif
 
+#if TEST_CAN_DEBUG
+#include <can-diag-debug.h>   // pełna diagnostyka - PRZED can-lib.h
+#endif
 #include <can-lib.h>   // biblioteka CAN-lib/ (patrz library.properties)
 
 // Inicjalizacja MCP2515 dla danego adresu (filtry). false = brak odpowiedzi układu.
