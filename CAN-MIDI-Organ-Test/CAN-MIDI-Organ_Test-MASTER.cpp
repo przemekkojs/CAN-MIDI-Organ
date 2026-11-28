@@ -11,12 +11,15 @@
  *  - IN_STATE -> in_bits, IN_ACK; test: zbocze wejścia b przełącza wyjście b+8
  *  - OUT_SET ponawiany do OUT_ACK; out_bits zmienia się dopiero po ACK
  *  - crescendo: licznik z LOGIC -> różnica -> dzielnik prędkości -> cresc_midi
+ *  - żaluzje: ramka POTS (POT_BITS), odwrócenie = max - v
  *  - D4 cresc aktywne, D5 cresc odwrócone, D6/D7 swell1/2 odwrócone (do GND = tak)
  *  - A0: prędkość crescendo 1-10
- *  - DISP_A / DISP_B co DISPLAY_MS
+ *  - DISP_A / DISP_B przy zmianie (DISP_ON_CHANGE) + keepalive, albo co DISPLAY_MS
+ *  - restart węzła (inny boot_id w heartbeacie) = to samo co powrót po utracie
  */
 
 #define ENC_MAX_STEP 200   // większy skok = restart LOGIC -> tylko nowa baza
+#define POT_MAX      pot_max(POT_BITS)
 
 static uint16_t in_bits[IO_WORDS];
 static uint16_t out_bits[IO_WORDS];
@@ -28,10 +31,10 @@ static uint16_t set_val[IO_WORDS];
 static uint8_t  set_seq[IO_WORDS];
 static uint8_t  set_tries[IO_WORDS];
 static uint32_t set_t[IO_WORDS];
-static uint16_t n_timeout;
+static uint32_t set_t0[IO_WORDS];        // pierwsze wysłanie (opóźnienie ACK)
 
 // Dane ciągłe i stan dla prezentacji
-static uint16_t swell[2];                // surowe 0-1023
+static uint16_t swell[2];                // w skali POT_MAX
 static uint8_t  cresc_midi;              // 0-127
 static uint16_t enc_last;
 static bool     enc_valid;
@@ -42,10 +45,17 @@ static uint16_t combo_cur, combo_next;   // 0-9999
 static bool     cr_act, cr_inv, sw_inv[2];
 
 // Heartbeat
-struct node_t { uint8_t addr; char name; bool alive; uint32_t t_seen; };
-static node_t nodes[2] = { { ADDR_LOGIC, 'L', false, 0 }, { ADDR_PRES, 'P', false, 0 } };
+struct node_t { uint8_t addr; char name; bool alive; uint32_t t_seen; uint16_t boot; bool boot_valid; };
+static node_t nodes[2] = { { ADDR_LOGIC, 'L', false, 0, 0, false }, { ADDR_PRES, 'P', false, 0, 0, false } };
 
-static uint32_t t_display, t_summary, t_local;
+static uint32_t t_local;
+
+// Wyświetlacz
+static uint32_t t_disp_tx, t_disp_tick;
+#if DISP_ON_CHANGE
+static uint8_t  last_a[6], last_b[4];
+static bool     disp_valid;
+#endif
 
 // --- wyjścia -------------------------------------------------------------
 
@@ -62,6 +72,8 @@ static void out_request(uint8_t w, uint16_t v)
     set_val[w] = v;
     set_seq[w]++;
     set_tries[w] = 1;
+    set_t0[w] = millis();
+    DIAG_COUNT(DC_OUT_TX);
     send_out(w);
 }
 
@@ -74,12 +86,24 @@ static void retry_out(uint32_t now)
         if (!set_tries[w] || now - set_t[w] < RETRY_MS) continue;
         if (set_tries[w] >= RETRY_MAX) {
             set_tries[w] = 0;
-            n_timeout++;
-            DBG_PRINT(F("M TIMEOUT OUT ")); DBG_PRINTLN(w);
+            DIAG_COUNT(DC_OUT_TMO);
+            DIAG_EVENT(F("TIMEOUT_OUT"), w, 0);
             continue;
         }
         set_tries[w]++;
+        DIAG_COUNT(DC_OUT_RETRY);
         send_out(w);
+    }
+}
+
+// Po powrocie / restarcie LOGIC: nowa baza enkodera, wyzerowane wejścia, resync diod
+static void logic_resync()
+{
+    enc_valid = false;
+    for (uint8_t w = 0; w < LOGIC_WORDS; w++) {
+        in_bits[w] = 0;
+        in_seq_valid &= (uint16_t)~(1u << w);
+        out_request(w, out_target(w));
     }
 }
 
@@ -97,11 +121,13 @@ static void on_in_state(const can_frame_t *f)
         in_seq_valid |= (uint16_t)(1 << w);
         uint16_t pressed = (uint16_t)(v & ~in_bits[w]);
         in_bits[w] = v;
-        DBG_PRINT(F("M IN ")); DBG_PRINT(w); DBG_PRINT(F(" 0x")); DBG_PRINTLN(v, HEX);
+        DIAG_COUNT(DC_IN_NEW);
         if (pressed) {   // mapowanie testowe: wejście b -> wyjście b + TEST_OUT_SHIFT
             uint16_t t = (uint16_t)((out_target(w) ^ (uint16_t)(pressed << TEST_OUT_SHIFT)) & OUT_MASK);
             out_request(w, t);
         }
+    } else {
+        DIAG_COUNT(DC_IN_DUP);
     }
     can_tx(ID_IN_ACK, d, 2);   // także na duplikat
 }
@@ -113,7 +139,8 @@ static void on_out_ack(const can_frame_t *f)
     if (!set_tries[w] || f->data[1] != set_seq[w]) return;   // stare / obce ACK
     set_tries[w] = 0;
     out_bits[w] = (uint16_t)(f->data[2] | ((uint16_t)f->data[3] << 8));
-    DBG_PRINT(F("M OUT ")); DBG_PRINT(w); DBG_PRINT(F(" 0x")); DBG_PRINTLN(out_bits[w], HEX);
+    DIAG_AVG(DA_ACK, millis() - set_t0[w]);
+    DIAG_MAX(DM_ACK_MS, millis() - set_t0[w]);
 }
 
 static void on_cresc_count(uint16_t c)
@@ -129,11 +156,11 @@ static void on_cresc_count(uint16_t c)
     cresc_acc = (int16_t)(cresc_acc + d);
     while (cresc_acc >= div) {
         cresc_acc = (int16_t)(cresc_acc - div);
-        if (cresc_midi < 127) cresc_midi++; else { cresc_acc = 0; break; }
+        if (cresc_midi < 127) { cresc_midi++; DIAG_COUNT(DC_CR_STEPS); } else { cresc_acc = 0; break; }
     }
     while (cresc_acc <= -div) {
         cresc_acc = (int16_t)(cresc_acc + div);
-        if (cresc_midi > 0) cresc_midi--; else { cresc_acc = 0; break; }
+        if (cresc_midi > 0) { cresc_midi--; DIAG_COUNT(DC_CR_STEPS); } else { cresc_acc = 0; break; }
     }
 }
 
@@ -141,26 +168,53 @@ static void on_analog(const can_frame_t *f)
 {
     if (f->len < 3) return;
     uint16_t v = (uint16_t)(f->data[1] | ((uint16_t)f->data[2] << 8));
-    switch (f->data[0]) {
-    case ANALOG_SWELL1: if (v <= 1023) swell[0] = v; break;
-    case ANALOG_SWELL2: if (v <= 1023) swell[1] = v; break;
-    case ANALOG_CRESC_CNT: on_cresc_count(v); break;
-    default: break;
-    }
+    if (f->data[0] == ANALOG_CRESC_CNT) on_cresc_count(v);
 }
 
-static void on_heartbeat(uint8_t addr, uint32_t now)
+// POTS: [sw1, sw2] po 1 bajcie (POT_BITS <= 8) lub po 2 (lo, hi)
+static void on_pots(const can_frame_t *f)
 {
+    uint16_t a, b;
+    if (POT_BITS > 8) {
+        if (f->len < 4) return;
+        a = (uint16_t)(f->data[0] | ((uint16_t)f->data[1] << 8));
+        b = (uint16_t)(f->data[2] | ((uint16_t)f->data[3] << 8));
+    } else {
+        if (f->len < 2) return;
+        a = f->data[0];
+        b = f->data[1];
+    }
+    if (a <= POT_MAX) swell[0] = a;
+    if (b <= POT_MAX) swell[1] = b;
+}
+
+static void on_heartbeat(const can_frame_t *f, uint32_t now)
+{
+    uint8_t addr = (uint8_t)(f->id & 0x0F);
     for (uint8_t i = 0; i < 2; i++) {
-        if (nodes[i].addr != addr) continue;
-        nodes[i].t_seen = now;
-        if (nodes[i].alive) return;
-        nodes[i].alive = true;
-        DBG_PRINT(F("M BACK ")); DBG_PRINTLN(nodes[i].name);
-        if (addr == ADDR_LOGIC) {   // LOGIC (po restarcie): nowa baza enkodera, resync wyjść
-            enc_valid = false;
-            for (uint8_t w = 0; w < LOGIC_WORDS; w++) out_request(w, out_target(w));
+        node_t &n = nodes[i];
+        if (n.addr != addr) continue;
+        if (n.alive) DIAG_MAX(i == 0 ? DM_HB_GAP_L : DM_HB_GAP_P, now - n.t_seen);
+        n.t_seen = now;
+
+        bool restart = false;
+        if (f->len >= 3) {   // starszy firmware (len 1) bez boot_id: bez wykrywania restartu
+            uint16_t boot = (uint16_t)(f->data[1] | ((uint16_t)f->data[2] << 8));
+            restart = n.boot_valid && n.boot != boot;
+            n.boot = boot;
+            n.boot_valid = true;
         }
+        if (n.alive && !restart) return;
+
+        if (restart) {
+            DIAG_COUNT(DC_RESTART);
+            DIAG_EVENT(F("RESTART"), n.name, 0);
+        } else {
+            DIAG_COUNT(DC_BACK);
+            DIAG_EVENT(F("BACK"), n.name, 0);
+        }
+        n.alive = true;
+        if (addr == ADDR_LOGIC) logic_resync();
     }
 }
 
@@ -169,7 +223,8 @@ static void check_nodes(uint32_t now)
     for (uint8_t i = 0; i < 2; i++) {
         if (!nodes[i].alive || now - nodes[i].t_seen < LOST_MS) continue;
         nodes[i].alive = false;
-        DBG_PRINT(F("M LOST ")); DBG_PRINTLN(nodes[i].name);
+        DIAG_COUNT(DC_LOST);
+        DIAG_EVENT(F("LOST"), nodes[i].name, 0);
     }
 }
 
@@ -188,38 +243,62 @@ static void poll_local(uint32_t now)
 
 // --- prezentacja ---------------------------------------------------------
 
-static uint8_t bar(uint16_t v, uint16_t max) { return (uint8_t)(((uint32_t)v * BAR_MAX + max / 2) / max); }
-
-static void send_display()
+static void build_display(uint8_t *a, uint8_t *b)
 {
-    // Odwrócenie żaluzji: 1024 - analogRead()
-    uint16_t s1 = sw_inv[0] ? (uint16_t)(1024 - swell[0]) : swell[0];
-    uint16_t s2 = sw_inv[1] ? (uint16_t)(1024 - swell[1]) : swell[1];
+    uint16_t s1 = sw_inv[0] ? pot_invert(swell[0], POT_MAX) : swell[0];
+    uint16_t s2 = sw_inv[1] ? pot_invert(swell[1], POT_MAX) : swell[1];
     uint8_t fl = FL_S1_ACT | FL_S2_ACT;
     if (sw_inv[0]) fl |= FL_S1_INV;
     if (sw_inv[1]) fl |= FL_S2_INV;
     if (cr_act)    fl |= FL_CR_ACT;
     if (cr_inv)    fl |= FL_CR_INV;
-    uint8_t a[6] = { bar(s1, 1024), bar(s2, 1024), bar(cresc_midi, 127), fl, speed, bank };
+    a[0] = bar_scale(s1, POT_MAX);
+    a[1] = bar_scale(s2, POT_MAX);
+    a[2] = bar_scale(cresc_midi, 127);
+    a[3] = fl;
+    a[4] = speed;
+    a[5] = bank;
+    b[0] = (uint8_t)combo_cur;  b[1] = (uint8_t)(combo_cur >> 8);
+    b[2] = (uint8_t)combo_next; b[3] = (uint8_t)(combo_next >> 8);
+}
+
+// DISP_ON_CHANGE 1: obie ramki przy zmianie (min. co DISPLAY_MIN_MS) i jako keepalive co DISP_KEEPALIVE_MS;
+// 0: co DISPLAY_MS jak dotąd. DC_DISP_SKIP = takty DISPLAY_MS, w których nic nie wysłano.
+static void maybe_send_display(uint32_t now)
+{
+    uint8_t a[6], b[4];
+    bool tick = (now - t_disp_tick >= DISPLAY_MS);
+    if (tick) t_disp_tick = now;
+    build_display(a, b);
+#if DISP_ON_CHANGE
+    bool changed = !disp_valid || memcmp(a, last_a, sizeof(a)) != 0 || memcmp(b, last_b, sizeof(b)) != 0;
+    bool send = (changed && now - t_disp_tx >= DISPLAY_MIN_MS) || now - t_disp_tx >= DISP_KEEPALIVE_MS;
+    if (!send) { if (tick) DIAG_COUNT(DC_DISP_SKIP); return; }
+    memcpy(last_a, a, sizeof(a));
+    memcpy(last_b, b, sizeof(b));
+    disp_valid = true;
+#else
+    if (!tick) return;
+#endif
+    t_disp_tx = now;
     can_tx(ID_DISP_A, a, 6);
-    uint8_t b[4] = { (uint8_t)combo_cur, (uint8_t)(combo_cur >> 8), (uint8_t)combo_next, (uint8_t)(combo_next >> 8) };
     can_tx(ID_DISP_B, b, 4);
+    DIAG_COUNT(DC_DISP_TX);
 }
 
 // --- setup / loop --------------------------------------------------------
 
 void setup_MASTER()
 {
-    DBG_BEGIN(SERIAL_BAUD);
-    DBG_PRINTLN(F("MASTER start"));
+    DIAG_BEGIN('M');
     for (uint8_t p = 4; p <= 7; p++) pinMode(p, INPUT_PULLUP);   // zworek nie czytamy - adres 0
     // RXB0: 0x100-0x103 i 0x110-0x113; RXB1: heartbeaty 0x700-0x70F
     while (!can_begin(0x7FC, ID_IN_STATE, ID_ANALOG,
                       0x7F0, ID_HEARTBEAT_BASE, ID_HEARTBEAT_BASE, ID_HEARTBEAT_BASE, ID_HEARTBEAT_BASE)) {
-        DBG_PRINTLN(F("M CAN INIT FAIL, retry"));
+        DIAG_EVENT(F("CAN_INIT_FAIL"), 0, 0);
         delay(1000);
     }
-    DBG_PRINTLN(F("M CAN OK"));
+    DIAG_EVENT(F("CAN_OK"), 0, 0);
 }
 
 void loop_MASTER()
@@ -228,42 +307,23 @@ void loop_MASTER()
     can_frame_t f;
     uint8_t n = 0;
 
-    poll_local(now);
-    while (n < 8 && can_rx(&f)) {
-        n++;
-        if (f.id == ID_IN_STATE) on_in_state(&f);
-        else if (f.id == ID_OUT_ACK) on_out_ack(&f);
-        else if (f.id == ID_ANALOG) on_analog(&f);
-        else if ((f.id & 0x7F0) == ID_HEARTBEAT_BASE) on_heartbeat((uint8_t)(f.id & 0x0F), now);
-    }
-
-    can_check_overflow();
-    retry_out(now);
-    check_nodes(now);
-    can_heartbeat(now, 'M');
-
-    if (now - t_display >= DISPLAY_MS) {
-        t_display = now;
-        send_display();
-    }
-
-    if (now - t_summary >= SUMMARY_MS) {
-        t_summary = now;
-        DBG_PRINT(F("M in=0x")); DBG_PRINT(in_bits[0], HEX);
-        DBG_PRINT(F(" out=0x")); DBG_PRINT(out_bits[0], HEX);
-        DBG_PRINT(F(" sw1=")); DBG_PRINT(swell[0]);
-        DBG_PRINT(F(" sw2=")); DBG_PRINT(swell[1]);
-        DBG_PRINT(F(" cr=")); DBG_PRINT(cresc_midi);
-        DBG_PRINT(F(" spd=")); DBG_PRINT(speed);
-        DBG_PRINT(F(" fl=")); DBG_PRINT(cr_act); DBG_PRINT(cr_inv); DBG_PRINT(sw_inv[0]); DBG_PRINT(sw_inv[1]);
-        DBG_PRINT(F(" L=")); DBG_PRINT(nodes[0].alive ? 1 : 0);
-        DBG_PRINT(F(" P=")); DBG_PRINT(nodes[1].alive ? 1 : 0);
-        DBG_PRINT(F(" tx=")); DBG_PRINT(can_tx_count);
-        DBG_PRINT(F(" busy=")); DBG_PRINT(can_tx_busy);
-        DBG_PRINT(F(" rx=")); DBG_PRINT(can_rx_count);
-        DBG_PRINT(F(" ovr=")); DBG_PRINT(can_rx_ovr);
-        DBG_PRINT(F(" tmo=")); DBG_PRINTLN(n_timeout);
-    }
+    DIAG_LOOP(now);
+    DIAG_SEC(DS_AN, poll_local(now));
+    DIAG_SEC(DS_CAN,
+        while (n < 8 && can_rx(&f)) {
+            n++;
+            if (f.id == ID_IN_STATE) on_in_state(&f);
+            else if (f.id == ID_OUT_ACK) on_out_ack(&f);
+            else if (f.id == ID_ANALOG) on_analog(&f);
+            else if (f.id == ID_POTS) on_pots(&f);
+            else if ((f.id & 0x7F0) == ID_HEARTBEAT_BASE) on_heartbeat(&f, now);
+        }
+        can_check_overflow();
+        retry_out(now);
+        check_nodes(now);
+        can_heartbeat(now, 'M');
+        maybe_send_display(now)
+    );
 }
 
 #endif
