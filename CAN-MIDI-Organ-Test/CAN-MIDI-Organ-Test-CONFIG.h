@@ -11,7 +11,9 @@
 #endif
 
 // 1 = komunikaty na Serial, 0 = cisza (dotyczy tylko wypisów)
+#ifndef SERIAL_DEBUG
 #define SERIAL_DEBUG             0
+#endif
 
 #if SERIAL_DEBUG
 #define DBG_BEGIN(b)     Serial.begin(b)
@@ -82,3 +84,4 @@
 #define SUMMARY_MS               1000   // podsumowanie na Serial
 #define DEBOUNCE_MS              20
 #define POT_THRESHOLD            3
+#include "CAN-MIDI-Organ-Test-UTIL.h"
