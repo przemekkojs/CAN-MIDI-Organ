@@ -45,8 +45,8 @@
 #define ID_DISP_B                0x201  // M -> P  [C lo, C hi, I lo, I hi]
 #define ID_HEARTBEAT_BASE        0x700  // + adres, [rola]
 
-#define ANALOG_SWELL1            1      // 0-1023 (A0 LOGIC)
-#define ANALOG_SWELL2            2      // 0-1023 (A1 LOGIC)
+#define ANALOG_SWELL1            1      // (usuwane w Task 5)
+#define ANALOG_SWELL2            2
 #define ANALOG_CRESC_CNT         3      // licznik kroków u16, zawijany
 
 // Flagi DISP_A
