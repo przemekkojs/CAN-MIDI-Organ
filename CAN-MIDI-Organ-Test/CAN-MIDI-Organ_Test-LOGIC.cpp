@@ -24,6 +24,7 @@ static uint8_t sent_btn;             // ostatnio wysłany stan przycisków
 static int16_t pot_sent = -100;
 static uint16_t enc_sent;
 static uint8_t i2c_err;
+static bool analog_due;
 static uint32_t t_change, t_btn, t_pot, t_enc, t_refresh, t_summary;
 
 // --- enkoder (PCINT2: D4 = CLK, D5 = DT) -------------------------------
@@ -180,13 +181,19 @@ void loop_LOGIC()
     handle_rx();
     poll_buttons(now);
 
-    bool refresh = now - t_refresh >= REFRESH_MS;
-    if (refresh) {
+    // Pełny stan co REFRESH_MS, rozłożony w czasie (MCP2515 ma 3 bufory TX):
+    // przyciski od razu, potencjometr i enkoder po połowie okresu.
+    bool analog_refresh = false;
+    if (now - t_refresh >= REFRESH_MS) {
         t_refresh = now;
         send_buttons((1 << DEV_LOGIC_REG_COUNT) - 1);
+        analog_due = true;
+    } else if (analog_due && now - t_refresh >= REFRESH_MS / 2) {
+        analog_due = false;
+        analog_refresh = true;
     }
-    poll_pot(now, refresh);
-    poll_encoder(now, refresh);
+    poll_pot(now, analog_refresh);
+    poll_encoder(now, analog_refresh);
 
     if (now - t_summary >= SUMMARY_MS) {
         t_summary = now;
