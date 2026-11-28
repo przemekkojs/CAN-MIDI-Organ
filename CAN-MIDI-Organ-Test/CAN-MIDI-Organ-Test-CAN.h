@@ -15,7 +15,9 @@ struct can_frame_t {
 // RXB0: maska m0, filtry f0-f1; RXB1: maska m1, filtry f2-f5 (ID standardowe).
 bool can_begin(uint16_t m0, uint16_t f0, uint16_t f1,
                uint16_t m1, uint16_t f2, uint16_t f3, uint16_t f4, uint16_t f5);
-// Ramka ID_HEARTBEAT_BASE + adres co HEARTBEAT_MS
+// Losowy identyfikator startu węzła (stały do restartu), wysyłany w heartbeacie
+uint16_t can_boot_id();
+// Ramka ID_HEARTBEAT_BASE + adres co HEARTBEAT_MS: [rola, boot_lo, boot_hi]
 void can_heartbeat(uint32_t now, uint8_t role);
 // false = wszystkie 3 bufory TX zajęte (zwiększa can_tx_busy)
 bool can_tx(uint16_t id, const uint8_t *data, uint8_t len);
