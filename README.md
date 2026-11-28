@@ -61,9 +61,11 @@ Adresów modułów podrzędnych jest **14** (`0x1`–`0xE`). Dla dużego, symfon
 
 ### 2.2. Architektura testowa
 
-1. **Mikrokontroler główny** – Arduino Nano – zbiera komunikaty, obsługuje MIDI I/O (przez Hairless-MIDISerial).
-2. **Warstwa prezentacji** – Arduino Nano + ekran LCD.
-3. **Warstwa logiki** – Arduino Nano + potencjometry, enkoder, rejestry przesuwne / MCP23017 – obsługuje wejściowe i wyjściowe urządzenia peryferyjne.
+1. **Mikrokontroler główny** (`MODE 'M'`, adres 0) – Arduino Nano – jedyne źródło prawdy: trzyma stan 128 wejść i 128 wyjść, przelicza crescendo, steruje ekranem. MIDI jest na razie wyłączone.
+2. **Warstwa prezentacji** (`MODE 'P'`, adres 2) – Arduino Nano + ekran LCD 20x4 – wyświetla wyłącznie to, co przyśle master.
+3. **Warstwa logiki** (`MODE 'L'`, adres 1) – Arduino Nano + potencjometry, enkoder, MCP23017 – bez własnego stanu: zgłasza zmiany wejść i wykonuje polecenia wyjść.
+
+Szczegóły testu (piny, ramki, ekran) – rozdział 3.4.
 
 ---
 
@@ -92,7 +94,7 @@ Wszystkie moduły oparte na Nano używają tego samego przypisania pinów dla CA
 | D2 | INT z MCP2515 | Przerwanie przy odebranej ramce |
 | D10 | CS (MCP2515) | |
 | D11 / D12 / D13 | MOSI / MISO / SCK | SPI do MCP2515 |
-| A4 / A5 | SDA / SCL | I2C: MCP23017, LCD |
+| A4 / A5 | SDA / SCL | I2C: MCP23017, LCD. Wymagane pull-upy 4,7 k&Omega; do 5 V na SDA i SCL; MCP23017 musi mieć podpięte zasilanie VDD (pin 9) i VSS (pin 10) - bez tego `Wire` zwraca błąd 2 (NACK adresu) |
 | **D6, D7, D8, D9** | **Adres modułu (bity 0–3)** | Zworki do GND, `INPUT_PULLUP`; odczyt jednorazowy w `setup()` |
 | D3, D4, D5, A0–A3 | Wolne | Do wykorzystania przez funkcję modułu |
 | D0, D1 | Unikać | Serial / USB |
@@ -153,6 +155,18 @@ Ta część zostanie uzupełniona po przetestowaniu architektury testowej.
 
 **MCU**: [Arduino Nano](https://www.arduinonano.com)
 
+Master nie czyta zworek adresu (adres 0 na stałe). Piny D4–D7 są `INPUT_PULLUP`, aktywne przy zwarciu do GND (docelowo zastąpi je rejestr przesuwny).
+
+| Pin | Funkcja | Uwagi |
+|---|---|---|
+| D4 | Crescendo aktywne | Flaga na przyszłość – teraz tylko wyświetlana |
+| D5 | Crescendo odwrócone | Odwraca kierunek kroku enkodera |
+| D6 | Żaluzja 1 odwrócona | Wartość = 1024 − odczyt |
+| D7 | Żaluzja 2 odwrócona | Wartość = 1024 − odczyt |
+| A0 | Potencjometr prędkości crescendo | 1–10 |
+
+Crescendo: LOGIC wysyła zawijany licznik kroków (u16), master liczy różnicę od poprzedniej ramki (zgubiona ramka nie gubi kroków), sumuje ją i co `CRESC_STEPS_PER_SPEED * (11 − prędkość)` kroków zmienia wartość MIDI 0–127 o 1. Po powrocie LOGIC (lub skoku > 200 kroków) licznik tylko ustawia nową bazę.
+
 #### 3.4.2. Warstwa prezentacji
 
 **MCU**: [Arduino Nano](https://www.arduinonano.com)\
@@ -164,6 +178,17 @@ Ta część zostanie uzupełniona po przetestowaniu architektury testowej.
 | LCD | GND | MCU | GND | Masa |
 | LCD | SDA | MCU | A4 | A4 na Arduino Nano to SDA |
 | LCD | SCL | MCU | A5 | A5 na Arduino Nano to SCL |
+
+Układ ekranu (I2C 400 kHz, do LCD wysyłane są tylko zmienione znaki):
+
+```
+CCCC IIII    SS   BB      C/I - kombinacja bieżąca/następna, S - prędkość crescendo, B - bank
+S1 ############   AI      pasek 12 bloków x 5 stopni = 120 (6 znaków własnych CGRAM)
+S2 ############   AI      A - aktywne, I - odwrócone (pełny blok = tak)
+CR ############   AI
+```
+
+Na starcie `INITIALISING ...`, po 2 s bez ramek od mastera `DISCONNECTED ...`.
 
 #### 3.4.3. Warstwa logiki
 
@@ -198,15 +223,17 @@ Adresowanie MCP23017:
 |---------------|--------|----------------|---------|-------|
 | MCP23017 | SDA | MCU | A4 | A4 na Arduino Nano to SDA |
 | MCP23017 | SCL | MCU | A5 | A5 na Arduino Nano to SCL |
-| MCP23017 | VDD | MCU | 5V ||
-| MCP23017 | VSS | MCU | GND ||
+| MCP23017 | VDD | MCU | 5V | **Wymagane** – bez zasilania układ nie odpowiada, a LOGIC zgłasza `I2C ERR 2` (brak ACK adresu) |
+| MCP23017 | VSS | MCU | GND | Wspólna masa z MCU |
 | MCP23017 | RST | MCU | 5V | Przez rezystor 10 k&Omega; |
-| Enkoder A/B | CLK | MCU | D4 | Podciągany do VCC przez 10 k&Omega;. Obsługa przez przerwania pin-change (PCINT) |
-| Enkoder A/B | DT | MCU | D5 | Podciągany do VCC przez 10 k&Omega;. Obsługa przez przerwania pin-change (PCINT) |
+| SDA, SCL | – | MCU | 5V | Pull-up 4,7 k&Omega; na każdej linii I2C (jeden komplet na magistralę) |
+| Enkoder A/B | CLK | MCU | D4 | Podciągany do VCC przez 10 k&Omega;. Odczyt przez polling (bez przerwań) |
+| Enkoder A/B | DT | MCU | D5 | Podciągany do VCC przez 10 k&Omega;. Odczyt przez polling (bez przerwań) |
 | Enkoder A/B | + | MCU | 5V ||
 | Enkoder A/B | GND | MCU | GND ||
 | Potencjometr | + | MCU | 5V ||
-| Potencjometr | A | MCU | A0 | Przewód sygnałowy |
+| Potencjometr | A | MCU | A0 | Żaluzja 1 |
+| Potencjometr 2 | A | MCU | A1 | Żaluzja 2 (opcjonalnie) |
 | Potencjometr | - | MCU | GND ||
 | Przycisk | A | MCP23017 | GND ||
 | Przycisk | B | MCP23017 | GPIO | Dowolny GPIO (A/B, 0–7), zewnętrzny pull-up 10 k&Omega; do VCC. **Wciśnięty = stan niski (`0`)**, wewnętrzny pull-up MCP23017 nie jest używany |
@@ -216,6 +243,27 @@ Adresowanie MCP23017:
 | LED | + (anoda) | Układ | 5V | Przez rezystor 100–330 &Omega;. Wartość zależna od LED |
 
 > **[RYSUNEK: schemat jednego kanału przycisk + LED z MCP23017]**
+
+W obecnym okablowaniu testowym: **GPA0–7 = przyciski** (maska `0x00FF`), **GPB0–7 = LED** (maska `0xFF00`) podłączone bezpośrednio, anoda przez 330 &Omega; do VCC – **LED świeci przy stanie niskim** (LOGIC odwraca bity). MCP23017 jest czytany i zapisywany słowem 16-bit (GPIOAB). Mapowanie testowe w masterze: wciśnięcie przycisku `b` przełącza LED `b + 8`.
+
+#### 3.4.4. Protokół testowy
+
+Magistrala 500 kbit/s, MCP2515 8 MHz, filtry sprzętowe – każdy węzeł odbiera tylko swoje ramki. Dane dyskretne są potwierdzane i ponawiane co 25 ms (max 20 razy), dane ciągłe idą bez potwierdzeń. `out_bits` w masterze zmienia się dopiero po `OUT_ACK`.
+
+| ID | Kierunek | Dane |
+|----|----------|------|
+| 0x100 IN_STATE | L→M | [słowo, lo, hi, seq] stan wejść, ponawiany do IN_ACK |
+| 0x101 IN_ACK | M→L | [słowo, seq] |
+| 0x102 OUT_SET | M→L | [słowo, lo, hi, seq] stan wyjść, ponawiany do OUT_ACK |
+| 0x103 OUT_ACK | L→M | [słowo, seq, lo, hi] |
+| 0x110 ANALOG | L→M | [kind, lo, hi]: 1 = żaluzja 1, 2 = żaluzja 2, 3 = licznik crescendo; max co 20 ms |
+| 0x200 DISP_A | M→P | [s1 0–120, s2 0–120, cr 0–120, flagi, prędkość, bank], co 100 ms |
+| 0x201 DISP_B | M→P | [C lo, C hi, I lo, I hi], co 100 ms |
+| 0x700 + adres | każdy | heartbeat co 1 s; brak przez 3 s = utrata węzła |
+
+Gdy master zobaczy powrót LOGIC, wysyła ponownie wszystkie słowa wyjść (resync diod). Numer `seq` startuje losowo, więc duplikat ramki jest nieszkodliwy.
+
+Diagnostyka: `SERIAL_DEBUG` w `CAN-MIDI-Organ-Test-CONFIG.h` – `0` = brak jakichkolwiek komunikatów Serial (domyślnie), `1` = pełne logi i podsumowania. Kompilacja roli: `-DMODE=77` (M), `76` (L), `80` (P).
 
 ---
 

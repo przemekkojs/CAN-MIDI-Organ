@@ -8,204 +8,168 @@
 #include <LiquidCrystal_I2C.h>
 
 /*
- * Warstwa prezentacji (README 4.6): LCD 20x4 pokazuje surowe dane z mastera.
- *   r0: ACT:xxxxx PRP:xxxxx   (aktywna / przygotowana kombinacja)
- *   r1: CRESCENDO: + / -      (kierunek ostatniej zmiany)
- *   r2: SW1 [####    ] 100%   (żaluzja 1)
- *   r3: SW2 [####    ] 100%   (żaluzja 2)
+ * Prezentacja: pokazuje dokładnie to, co przyśle master (DISP_A, DISP_B).
+ *   CCCC IIII    SS   BB
+ *   S1 ############   AI
+ *   S2 ############   AI
+ *   CR ############   AI
+ * Pasek: 12 bloków x 5 stopni = 120. A/I: pełny blok = tak, pusty = nie.
+ * Kopia ekranu w RAM - do LCD idą tylko znaki różne od kopii (oszczędność I2C).
  */
 
-#define ROW_COMBO 0x01
-#define ROW_CRESC 0x02
-#define ROW_SW1   0x04
-#define ROW_SW2   0x08
-#define ROW_ALL   0x0F
-#define BAR_LEN   8
+#define NO_DATA_MS 2000
+#define BAR_BLOCKS 12
+#define CH_EMPTY   0      // znaki CGRAM 0-5: 0 = pusty (linia), 1-4 kolumny, 5 = pełny
+#define CH_FULL    5
 
-static can_t can;
 static LiquidCrystal_I2C lcd(TEST_LCD_I2C_ADDR, 20, 4);
 
-static uint16_t act, prp, swell[2];
-static int8_t cresc_dir;
-static uint8_t dirty = ROW_ALL;
-static bool addr_ok;
-static bool can_ok;
-static uint16_t rx_count;
-static uint32_t t_rx;
-static int8_t shown_mode = -1;   // 0 = oczekiwanie na mastera, 1 = praca
-static uint32_t t_draw;
+static char want[4][20];   // ekran docelowy
+static char shown[4][20];  // co jest na LCD
+static uint16_t rx_disp;
+static uint32_t t_last_rx, t_summary;
+static uint8_t state;      // 0 = INITIALISING, 1 = dane, 2 = DISCONNECTED
 
-static void print_pad(uint16_t v, uint8_t width)
-{
-    uint8_t digits = 1;
-    for (uint16_t t = v; t >= 10; t /= 10) digits++;
-    for (; digits < width; digits++) lcd.print(' ');
-    lcd.print(v);
-}
+static uint8_t combo_hdr[4];   // ostatnie DISP_B
 
-static void draw_swell(uint8_t row, uint8_t n)
-{
-    uint8_t pct = (uint8_t)(((uint32_t)swell[n] * 100UL + 32767UL) / 65535UL);
-    uint8_t fill = (uint8_t)(((uint32_t)swell[n] * BAR_LEN + 32767UL) / 65535UL);
-    lcd.setCursor(0, row);
-    lcd.print(n ? F("SW2 [") : F("SW1 ["));
-    for (uint8_t i = 0; i < BAR_LEN; i++) lcd.print(i < fill ? '#' : ' ');
-    lcd.print(F("] "));
-    print_pad(pct, 3);
-    lcd.print('%');
-}
+// --- znaki własne --------------------------------------------------------
 
-static void draw_waiting()
+static void make_chars()
 {
-    lcd.clear();
-    lcd.setCursor(0, 3);
-    lcd.print(F("WAIT MASTER"));
-}
-
-static void draw(uint8_t rows)
-{
-    if (rows & ROW_COMBO) {
-        lcd.setCursor(0, 0);
-        lcd.print(F("ACT:")); print_pad(act, 5);
-        lcd.print(F(" PRP:")); print_pad(prp, 5);
+    // Wzór 5-wierszowy w dolnych wierszach znaku 5x8: 3 wiersze kolumn, linia, wiersz kolumn
+    for (uint8_t k = 0; k <= 5; k++) {
+        uint8_t cols = (uint8_t)((0x1F << (5 - k)) & 0x1F);
+        uint8_t ch[8] = { 0, 0, 0, cols, cols, cols, 0x1F, cols };
+        lcd.createChar(k, ch);
     }
-    if (rows & ROW_CRESC) {
-        lcd.setCursor(0, 1);
-        lcd.print(F("CRESCENDO: "));
-        lcd.print(cresc_dir > 0 ? '+' : (cresc_dir < 0 ? '-' : ' '));
-    }
-    if (rows & ROW_SW1) draw_swell(2, 0);
-    if (rows & ROW_SW2) draw_swell(3, 1);
 }
 
-static uint8_t on_message(const can_msg_t *m, void *user)
+// --- bufor ekranu --------------------------------------------------------
+
+static void put_text(uint8_t r, uint8_t c, const char *s)
 {
-    (void)user;
-    switch (m->device_id) {
-    case DEV_PRES_ACTIVE:
-    case DEV_PRES_PREPARED:
-        if (m->type != CAN_MSG_VALUE_SET) return CAN_ST_UNKNOWN_TYPE;
-        if (m->device_id == DEV_PRES_ACTIVE) act = can_msg_u16(m); else prp = can_msg_u16(m);
-        dirty |= ROW_COMBO;
-        return CAN_ST_OK;
-    case DEV_PRES_CRESCENDO:
-        if (m->type != CAN_MSG_RELATIVE) return CAN_ST_UNKNOWN_TYPE;
-        {
-            int16_t d = can_msg_i16(m);
-            if (d != 0) cresc_dir = d > 0 ? 1 : -1;
+    while (*s && c < 20) want[r][c++] = *s++;
+}
+
+static void put_num(uint8_t r, uint8_t c, uint16_t v, uint8_t width)
+{
+    for (int8_t i = (int8_t)width - 1; i >= 0; i--) { want[r][c + i] = (char)('0' + v % 10); v /= 10; }
+}
+
+static void put_bar(uint8_t r, uint8_t level)
+{
+    if (level > BAR_MAX) level = BAR_MAX;
+    for (uint8_t b = 0; b < BAR_BLOCKS; b++) {
+        int16_t rest = (int16_t)level - (int16_t)b * 5;
+        want[r][3 + b] = (char)(rest <= 0 ? CH_EMPTY : rest >= 5 ? CH_FULL : rest);
+    }
+}
+
+static void clear_want() { memset(want, ' ', sizeof(want)); }
+
+static void flush()
+{
+    for (uint8_t r = 0; r < 4; r++) {
+        int8_t cur = -1;   // kolumna kursora LCD (-1 = nieznana)
+        for (uint8_t c = 0; c < 20; c++) {
+            if (want[r][c] == shown[r][c]) { cur = -1; continue; }
+            if (cur != (int8_t)c) lcd.setCursor(c, r);
+            lcd.write((uint8_t)want[r][c]);
+            shown[r][c] = want[r][c];
+            cur = (int8_t)(c + 1);
         }
-        dirty |= ROW_CRESC;
-        return CAN_ST_OK;
-    case DEV_PRES_SWELL1:
-    case DEV_PRES_SWELL2:
-        if (m->type != CAN_MSG_ABSOLUTE) return CAN_ST_UNKNOWN_TYPE;
-        swell[m->device_id - DEV_PRES_SWELL1] = can_msg_u16(m);
-        dirty |= (m->device_id == DEV_PRES_SWELL1) ? ROW_SW1 : ROW_SW2;
-        return CAN_ST_OK;
-    default:
-        return CAN_ST_UNKNOWN_DEVICE;
     }
 }
 
-static void on_event(const can_event_t *e, void *user)
+static void show_message(const char *msg)
 {
-    (void)user;
-    if (e->type == CAN_EVT_MASTER_LOST) { act = prp = 0; swell[0] = swell[1] = 0; cresc_dir = 0; }
+    clear_want();
+    put_text(1, 0, msg);
+    flush();
 }
+
+static void render(const uint8_t *a)
+{
+    clear_want();
+    put_num(0, 0, (uint16_t)(combo_hdr[0] | (combo_hdr[1] << 8)) % 10000, 4);
+    put_num(0, 5, (uint16_t)(combo_hdr[2] | (combo_hdr[3] << 8)) % 10000, 4);
+    put_num(0, 13, a[4] % 100, 2);
+    put_num(0, 18, a[5] % 100, 2);
+
+    static const char *const names[3] = { "S1", "S2", "CR" };
+    for (uint8_t i = 0; i < 3; i++) {
+        uint8_t r = (uint8_t)(i + 1);
+        put_text(r, 0, names[i]);
+        put_bar(r, a[i]);
+        uint8_t fa = (uint8_t)(1 << (i * 2)), fi = (uint8_t)(1 << (i * 2 + 1));
+        want[r][18] = (char)((a[3] & fa) ? CH_FULL : CH_EMPTY);
+        want[r][19] = (char)((a[3] & fi) ? CH_FULL : CH_EMPTY);
+    }
+    flush();
+}
+
+// --- setup / loop --------------------------------------------------------
 
 void setup_PRESENTATION()
 {
-    can_hooks_t h = { tcan_send, tcan_now, on_message, on_event, 0 };
-    uint8_t addr = tcan_read_module_address();
+    DBG_BEGIN(SERIAL_BAUD);
+    DBG_PRINTLN(F("PRESENTATION start"));
+    DBG_PRINT(F("P zworki D6-D9 = ")); DBG_PRINTLN(read_jumper_address());
 
-    Serial.begin(TEST_MIDI_BAUD);
-    Serial.println(F("PRESENTATION start"));
-
+    Wire.begin();
+    Wire.setWireTimeout(3000, true);   // I2C nie może zawiesić pętli (przed lcd.init)
     lcd.init();
+    Wire.setClock(I2C_CLOCK);          // po init: biblioteka mogła ustawić własny zegar
     lcd.backlight();
-    lcd.setCursor(0, 1);
-    lcd.print(F("STARTING"));
+    lcd.clear();
+    make_chars();
+    memset(shown, ' ', sizeof(shown));
+    show_message("INITIALISING ...");
 
-#if TEST_CAN_DEBUG
-    Wire.beginTransmission(TEST_LCD_I2C_ADDR);
-    Serial.print(F("PRESENTATION: I2C LCD 0x")); Serial.print(TEST_LCD_I2C_ADDR, HEX);
-    Serial.println(Wire.endTransmission() == 0 ? F(" OK") : F(" BRAK ODPOWIEDZI"));
-#endif
-
-    can_ok = tcan_begin(addr);
-    int r = can_init(&can, addr, CAN_MODULE_PRESENTER, DEV_PRES_COUNT, &h);
-    addr_ok = r == CAN_OK;
-#if TEST_CAN_DEBUG
-    can_diag_set_sink(&can.diag, tcan_diag_print, 0);
-    Serial.print(F("PRESENTATION: adres ze zworek = ")); Serial.print(addr);
-    Serial.print(F(" (oczekiwany ")); Serial.print(TEST_ADDR_PRESENTATION); Serial.println(')');
-    if (addr == CAN_ADDR_MASTER) Serial.println(F("PRESENTATION: UWAGA adres 0 = adres MASTERA (brak zworek?)"));
-    else if (addr != TEST_ADDR_PRESENTATION) Serial.println(F("PRESENTATION: UWAGA master akceptuje tylko adres PRESENTATION"));
-    Serial.println(can_ok ? F("PRESENTATION: MCP2515 OK") : F("PRESENTATION: MCP2515 BRAK ODPOWIEDZI"));
-    Serial.print(F("PRESENTATION: can_init = ")); Serial.println(r);
-#endif
-    if (!can_ok) {
-        lcd.clear();
-        lcd.setCursor(0, 1);
-        lcd.print(F("CAN INIT FAIL"));
-        addr_ok = false;
-    } else if (!addr_ok) {
-        lcd.clear();
-        lcd.setCursor(0, 1);
-        lcd.print(F("BAD MODULE ADDRESS"));
+    while (!can_begin(0x7FE, ID_DISP_A, ID_DISP_A,          // 0x200-0x201
+                      0x7FE, ID_DISP_A, ID_DISP_A, ID_DISP_A, ID_DISP_A)) {
+        DBG_PRINTLN(F("P CAN INIT FAIL, retry"));
+        show_message("CAN INIT FAIL");
+        delay(1000);
     }
+    DBG_PRINTLN(F("P CAN OK"));
+    show_message("INITIALISING ...");
 }
 
 void loop_PRESENTATION()
 {
-#if TEST_CAN_DEBUG
-    static uint32_t t_dbg;
-    uint32_t t_now = millis();
-    if ((uint16_t)(t_now - t_dbg) >= 2000) {   // co 2 s: stan modułu
-        t_dbg = t_now;
-        Serial.print(F("PRESENTATION: addr_ok=")); Serial.print(addr_ok);
-        Serial.print(F(" can_ok=")); Serial.print(can_ok);
-        Serial.print(F(" running=")); Serial.print(addr_ok && can_is_running(&can));
-        Serial.print(F(" rx=")); Serial.print(rx_count);
-        Serial.print(F(" tx=")); Serial.print(tcan_tx_count);
-        Serial.print(F(" busy=")); Serial.print(tcan_tx_busy);
-        Serial.print(F(" lastRxId=0x")); Serial.println(tcan_last_rx_id, HEX);
-    }
-#endif
-    if (!addr_ok) return;
-
-    can_frame_t f;
-    while (tcan_receive(&f)) { rx_count++; can_on_frame(&can, &f); }
     uint32_t now = millis();
-    can_tick(&can, now);
+    can_frame_t f;
+    uint8_t n = 0;
 
-    int8_t mode = can_is_running(&can) ? 1 : 0;
-    if (mode != shown_mode) {
-        shown_mode = mode;
-        if (mode) { lcd.clear(); dirty = ROW_ALL; } else draw_waiting();
+    can_check_overflow();
+    while (n < 8 && can_rx(&f)) {
+        n++;
+        if (f.id == ID_DISP_B && f.len >= 4) {
+            memcpy(combo_hdr, f.data, 4);
+        } else if (f.id == ID_DISP_A && f.len >= 6) {
+            rx_disp++;
+            t_last_rx = now;
+            state = 1;
+            render(f.data);
+        }
     }
-    if (!mode && (uint16_t)(now - t_rx) >= 500) {   // diagnostyka: liczba odebranych ramek
-        t_rx = now;
-        uint8_t tec, rec, ef, cs;
-        tcan_diag(&tec, &rec, &ef, &cs);
-        lcd.setCursor(0, 0);
-        lcd.print(F("RX:")); print_pad(rx_count, 5);
-        lcd.print(F(" TX:")); print_pad(tcan_tx_count, 5);
-        lcd.setCursor(0, 1);
-        lcd.print(F("BUSY:")); print_pad(tcan_tx_busy, 5);
-        lcd.print(F(" ID:")); lcd.print(tcan_last_rx_id, HEX); lcd.print(F("  "));
-        lcd.setCursor(0, 2);
-        lcd.print(F("TEC:")); print_pad(tec, 3);
-        lcd.print(F(" REC:")); print_pad(rec, 3);
-        lcd.print(F(" E:")); lcd.print(ef, HEX); lcd.print(F(" "));
-        lcd.setCursor(0, 3);
-        lcd.print(F("WAIT MASTER S:")); lcd.print(cs, HEX); lcd.print(F(" "));
+
+    if (state == 1 && now - t_last_rx >= NO_DATA_MS) {
+        state = 2;
+        show_message("DISCONNECTED ...");
     }
-    if (mode && dirty && (uint16_t)(now - t_draw) >= 40) {
-        t_draw = now;
-        uint8_t rows = dirty;
-        dirty = 0;
-        draw(rows);
+
+    can_heartbeat(now, 'P');
+
+    if (now - t_summary >= SUMMARY_MS) {
+        t_summary = now;
+        DBG_PRINT(F("P state=")); DBG_PRINT(state);
+        DBG_PRINT(F(" rx_disp=")); DBG_PRINT(rx_disp);
+        DBG_PRINT(F(" rx=")); DBG_PRINT(can_rx_count);
+        DBG_PRINT(F(" ovr=")); DBG_PRINT(can_rx_ovr);
+        DBG_PRINT(F(" tx=")); DBG_PRINT(can_tx_count);
+        DBG_PRINT(F(" busy=")); DBG_PRINTLN(can_tx_busy);
     }
 }
 

@@ -7,278 +7,234 @@
 #include <Wire.h>
 
 /*
- * Warstwa logiki: 8 przycisków (MCP23017 GPA0-7, wciśnięty = 0) + 8 LED
- * (GPB0-7 -> bramki MOSFET), potencjometr na A0, enkoder KY-040 na D4/D5 (PCINT).
- * Wysyła STATE (z ACK), ABSOLUTE potencjometru i licznika enkodera (bez ACK).
- * Wejścia nie znają funkcji - przypisanie do rejestrów/żaluzji/crescendo robi master.
+ * Warstwa logiki: bez własnego stanu - czyta i zapisuje MCP23017 słowem 16-bit.
+ *  - wejścia (IN_MASK) po debounce -> IN_STATE [słowo, lo, hi, seq], ponawiane do IN_ACK
+ *  - OUT_SET -> zapis wyjść (OUT_MASK, active-low) i OUT_ACK
+ *  - żaluzje A0/A1 bezwzględnie, enkoder D4/D5 jako zawijany licznik - ANALOG bez ACK
  */
 
 #define MCP_IODIRA 0x00
-#define MCP_IODIRB 0x01
 #define MCP_GPIOA  0x12
-#define MCP_OLATB  0x15
+#define MCP_OLATA  0x14
 
-#define DEBOUNCE_MS   20
-#define POT_THRESHOLD 3
-#define SEND_PERIOD   20   // min. odstęp wysyłania ciągłych danych [ms]
+static uint8_t i2c_err;
+static uint32_t t_summary;
 
-static can_t can;
-static bool addr_ok;
-static bool can_ok;
+// Wejścia (słowo 0)
+static uint16_t in_raw_last, in_stable, in_sent;
+static uint32_t t_in_change, t_in_rd;
+static uint8_t  in_seq, in_tries;
+static uint32_t t_in_try;
+static uint16_t outs;            // ostatnio zapisane wyjścia (logicznie: 1 = świeci)
+static uint16_t n_timeout;
 
-static uint8_t leds;            // stan LED z mastera
-static uint8_t raw_last;        // ostatni odczyt przycisków (1 = wciśnięty)
-static uint8_t stable;          // ustabilizowany stan przycisków
-static uint8_t reported;        // stan znany masterowi
-static uint32_t t_change, t_poll, t_pot, t_enc;
-static int16_t pot_sent = -100; // -100 = wymuś wysłanie
-static bool enc_force = true;
-static uint16_t enc_sent;
+// Dane ciągłe
+static int16_t  sw_val[2] = { -100, -100 }, sw_sent[2] = { -1, -1 };
+static uint32_t t_sw_tx[2], t_sw_rd;
+static uint16_t enc_count, enc_sent;
+static bool     enc_sent_valid;
+static uint32_t t_enc_tx;
 
-// --- enkoder (PCINT2: D4 = CLK, D5 = DT) -----------------------------------
+// --- enkoder (polling, bez przerwań: D4 = CLK, D5 = DT) -----------------
 
-static volatile uint16_t enc_count;   // zawijany licznik w "zatrzaskach"
-static volatile int8_t enc_acc;
-static volatile uint8_t enc_prev;
-static volatile uint16_t isr_count;   // diagnostyka: liczba przerwań enkodera
+static int8_t enc_acc;
+static uint8_t enc_prev;
 
-ISR(PCINT2_vect)
+static void enc_poll()
 {
     static const int8_t tbl[16] = {0, -1, 1, 0, 1, 0, 0, -1, -1, 0, 0, 1, 0, 1, -1, 0};
-    isr_count++;
     uint8_t cur = (PIND >> 4) & 0x03;
+    if (cur == enc_prev) return;
     enc_acc += tbl[(enc_prev << 2) | cur];
     enc_prev = cur;
-    if (enc_acc >= 4) { enc_acc = 0; enc_count++; }
+    if (enc_acc >= 4)       { enc_acc = 0; enc_count++; }
     else if (enc_acc <= -4) { enc_acc = 0; enc_count--; }
 }
 
-static uint16_t enc_read()
-{
-    noInterrupts();
-    uint16_t c = enc_count;
-    interrupts();
-    return c;
-}
+// --- MCP23017 (IOCON.BANK = 0: rejestry A/B parami) ----------------------
 
-// --- MCP23017 --------------------------------------------------------------
-
-static void mcp_write(uint8_t reg, uint8_t v)
+static void mcp_write16(uint8_t reg, uint16_t v)
 {
     Wire.beginTransmission(TEST_MCP_I2C_ADDR);
     Wire.write(reg);
-    Wire.write(v);
-    Wire.endTransmission();
+    Wire.write((uint8_t)v);          // A
+    Wire.write((uint8_t)(v >> 8));   // B
+    i2c_err = Wire.endTransmission();
 }
 
-static uint8_t i2c_err;         // ostatni kod Wire.endTransmission() przy odczycie (0 = OK)
-static uint32_t loop_count;     // diagnostyka: liczba obiegów loop()
-
-static uint8_t mcp_read(uint8_t reg)
+// Odczyt GPIOAB; false przy błędzie I2C
+static bool mcp_read16(uint8_t reg, uint16_t *v)
 {
     Wire.beginTransmission(TEST_MCP_I2C_ADDR);
     Wire.write(reg);
     i2c_err = Wire.endTransmission();
-    if (i2c_err != 0) return 0xFF;   // brak układu = nic nie wciśnięte
-    if (Wire.requestFrom((uint8_t)TEST_MCP_I2C_ADDR, (uint8_t)1) != 1) return 0xFF;
-    return (uint8_t)Wire.read();
+    if (i2c_err) return false;
+    if (Wire.requestFrom((uint8_t)TEST_MCP_I2C_ADDR, (uint8_t)2) != 2) { i2c_err = 9; return false; }
+    uint8_t a = (uint8_t)Wire.read();
+    uint8_t b = (uint8_t)Wire.read();
+    *v = (uint16_t)(a | ((uint16_t)b << 8));
+    return true;
 }
 
-static bool mcp_present()
+static void write_outs(uint16_t v)
 {
-    Wire.beginTransmission(TEST_MCP_I2C_ADDR);
-    return Wire.endTransmission() == 0;
+    outs = (uint16_t)(v & OUT_MASK);
+    mcp_write16(MCP_OLATA, (uint16_t)~outs);   // LED active-low
 }
 
-static void leds_apply() { mcp_write(MCP_OLATB, TEST_LED_ACTIVE_LOW ? (uint8_t)~leds : leds); }
+// --- CAN -----------------------------------------------------------------
 
-// --- CAN -------------------------------------------------------------------
-
-static uint8_t on_message(const can_msg_t *m, void *user)
+static void send_in()
 {
-    (void)user;
-    if (m->type != CAN_MSG_STATE_SET) return CAN_ST_UNKNOWN_TYPE;
-    if (m->device_id >= DEV_LOGIC_REG_COUNT) return CAN_ST_UNKNOWN_DEVICE;
-    if (m->payload[0] > 1) return CAN_ST_INVALID_PAYLOAD;
-    if (m->payload[0]) leds |= (uint8_t)(1 << m->device_id);
-    else leds &= (uint8_t)~(1 << m->device_id);
-    leds_apply();
-    return CAN_ST_OK;
+    uint8_t d[4] = { 0, (uint8_t)in_sent, (uint8_t)(in_sent >> 8), in_seq };
+    can_tx(ID_IN_STATE, d, 4);
+    t_in_try = millis();
 }
 
-static void on_event(const can_event_t *e, void *user)
+static void handle_rx()
 {
-    (void)user;
-    switch (e->type) {
-    case CAN_EVT_NEED_FULL_STATE:   // wyślij aktualny stan wszystkich wejść
-        reported = (uint8_t)~stable;
-        pot_sent = -100;
-        enc_force = true;
-        break;
-    case CAN_EVT_MASTER_LOST:       // wyjścia wygaszone
-        leds = 0;
-        leds_apply();
-        break;
-    default:
-        break;
-    }
-}
-
-static void poll_buttons(uint32_t now)
-{
-    uint8_t raw = (uint8_t)~mcp_read(MCP_GPIOA);
-#if TEST_CAN_DEBUG
-    static uint8_t dbg_raw = 0xA5;
-    if (raw != dbg_raw) {
-        dbg_raw = raw;
-        Serial.print(F("LOGIC: GPIOA raw(1=wcisniety)=0x")); Serial.print(raw, HEX);
-        Serial.print(F(" i2c_err=")); Serial.println(i2c_err);
-    }
-#endif
-    if (raw != raw_last) { raw_last = raw; t_change = now; }
-    if ((uint16_t)(now - t_change) >= DEBOUNCE_MS) stable = raw_last;
-
-    uint8_t diff = stable ^ reported;
-    for (uint8_t i = 0; diff && i < DEV_LOGIC_REG_COUNT; i++) {
-        uint8_t bit = (uint8_t)(1 << i);
-        if (!(diff & bit)) continue;
-        // sukces = ramka przyjęta do wysłania (ACK obsługuje biblioteka);
-        // przed SYSTEM_READY ramka nie jest przyjmowana, więc stan trafi do mastera później
-        int r = can_send_state(&can, CAN_ADDR_MASTER, i, (stable & bit) ? 1 : 0);
-        if (r == CAN_OK) reported ^= bit;
-#if TEST_CAN_DEBUG
-        else {
-            static uint32_t t_err;
-            if ((uint16_t)(millis() - t_err) >= 1000) {
-                t_err = millis();
-                Serial.print(F("LOGIC: can_send_state(dev ")); Serial.print(i);
-                Serial.print(F(") = ")); Serial.println(r);
+    can_frame_t f;
+    uint8_t n = 0;
+    while (n < 4 && can_rx(&f)) {
+        n++;
+        if (f.data[0] >= LOGIC_WORDS) continue;
+        if (f.id == ID_IN_ACK && f.len >= 2) {
+            if (in_tries && f.data[1] == in_seq) in_tries = 0;
+        } else if (f.id == ID_OUT_SET && f.len >= 4) {
+            uint16_t v = (uint16_t)(f.data[1] | ((uint16_t)f.data[2] << 8));
+            if ((v & OUT_MASK) != outs) {
+                write_outs(v);
+                DBG_PRINT(F("L OUT 0x")); DBG_PRINTLN(outs, HEX);
             }
+            uint8_t d[4] = { f.data[0], f.data[3], (uint8_t)outs, (uint8_t)(outs >> 8) };
+            can_tx(ID_OUT_ACK, d, 4);   // także na duplikat
         }
-#endif
     }
+}
+
+static void poll_inputs(uint32_t now)
+{
+    if (now - t_in_rd < 2) return;
+    t_in_rd = now;
+    uint16_t v;
+    if (!mcp_read16(MCP_GPIOA, &v)) return;
+    uint16_t raw = (uint16_t)(~v & IN_MASK);   // wciśnięty = 0 -> bit 1
+    if (raw != in_raw_last) { in_raw_last = raw; t_in_change = now; }
+    if (now - t_in_change < DEBOUNCE_MS || in_raw_last == in_stable) return;
+    in_stable = in_raw_last;
+    in_sent = in_stable;
+    in_seq++;
+    in_tries = 1;            // nowy stan zastępuje oczekujący
+    send_in();
+    DBG_PRINT(F("L IN 0x")); DBG_PRINT(in_sent, HEX); DBG_PRINT(F(" seq ")); DBG_PRINTLN(in_seq);
+}
+
+static void retry_inputs(uint32_t now)
+{
+    if (!in_tries || now - t_in_try < RETRY_MS) return;
+    if (in_tries >= RETRY_MAX) {
+        in_tries = 0;
+        n_timeout++;
+        DBG_PRINTLN(F("L TIMEOUT IN"));
+        return;
+    }
+    in_tries++;
+    send_in();
+}
+
+static void send_analog(uint8_t kind, uint16_t v)
+{
+    uint8_t d[3] = { kind, (uint8_t)v, (uint8_t)(v >> 8) };
+    can_tx(ID_ANALOG, d, 3);
 }
 
 static void poll_analog(uint32_t now)
 {
-    if ((uint16_t)(now - t_pot) < SEND_PERIOD) return;
-    t_pot = now;
-    int16_t v = (int16_t)analogRead(A0);
-    int16_t d = v - pot_sent;
-    if (d < 0) d = -d;
-    if (d < POT_THRESHOLD) return;
-    uint16_t scaled = (uint16_t)((uint16_t)v * 64u + ((uint16_t)v >> 4));   // 0-1023 -> 0-65535
-    if (can_send_absolute(&can, CAN_ADDR_MASTER, DEV_LOGIC_POT, scaled) == CAN_OK) pot_sent = v;
-}
-
-static void poll_encoder(uint32_t now)
-{
-    if ((uint16_t)(now - t_enc) < SEND_PERIOD) return;
-    uint16_t c = enc_read();
-    if (c == enc_sent && !enc_force) return;
-    t_enc = now;
-    if (can_send_absolute(&can, CAN_ADDR_MASTER, DEV_LOGIC_ENCODER, c) == CAN_OK) {
+    static const uint8_t pins[2] = { A0, A1 };
+    if (now - t_sw_rd >= 5) {
+        t_sw_rd = now;
+        for (uint8_t i = 0; i < 2; i++) {
+            int16_t v = (int16_t)analogRead(pins[i]);
+            int16_t d = v - sw_val[i];
+            if (d < 0) d = -d;
+            if (d >= POT_THRESHOLD || ((v == 0 || v == 1023) && v != sw_val[i])) sw_val[i] = v;
+        }
+    }
+    for (uint8_t i = 0; i < 2; i++) {
+        if (sw_val[i] == sw_sent[i] || now - t_sw_tx[i] < ANALOG_PERIOD_MS) continue;
+        t_sw_tx[i] = now;
+        sw_sent[i] = sw_val[i];
+        send_analog((uint8_t)(ANALOG_SWELL1 + i), (uint16_t)sw_val[i]);
+    }
+    uint16_t c = enc_count;
+    if ((!enc_sent_valid || c != enc_sent) && now - t_enc_tx >= ANALOG_PERIOD_MS) {
+        t_enc_tx = now;
         enc_sent = c;
-        enc_force = false;
+        enc_sent_valid = true;
+        send_analog(ANALOG_CRESC_CNT, c);
     }
 }
 
+// --- setup / loop --------------------------------------------------------
+
 void setup_LOGIC()
 {
-    can_hooks_t h = { tcan_send, tcan_now, on_message, on_event, 0 };
-
-    Serial.begin(TEST_MIDI_BAUD);
-    Serial.println(F("LOGIC start"));
+    DBG_BEGIN(SERIAL_BAUD);
+    DBG_PRINTLN(F("LOGIC start"));
+    DBG_PRINT(F("L zworki D6-D9 = ")); DBG_PRINTLN(read_jumper_address());
 
     Wire.begin();
-    Wire.setClock(400000);
-#if TEST_CAN_DEBUG
-    Serial.print(F("LOGIC: I2C MCP23017 0x")); Serial.print(TEST_MCP_I2C_ADDR, HEX);
-    Serial.println(mcp_present() ? F(" OK") : F(" BRAK ODPOWIEDZI"));
-#endif
-    mcp_write(MCP_IODIRA, 0xFF);   // przyciski
-    mcp_write(MCP_IODIRB, 0x00);   // bramki MOSFET (LED)
-    leds_apply();
+    Wire.setClock(I2C_CLOCK);
+    Wire.setWireTimeout(3000, true);   // I2C nie może zawiesić pętli
+    mcp_write16(MCP_IODIRA, (uint16_t)~OUT_MASK);   // 1 = wejście
+    write_outs(0);                                   // LED zgaszone do OUT_SET mastera
+    DBG_PRINT(F("L MCP23017 0x")); DBG_PRINT(TEST_MCP_I2C_ADDR, HEX);
+    DBG_PRINT(i2c_err ? F(" I2C ERR ") : F(" OK ")); DBG_PRINTLN(i2c_err);
 
-    pinMode(4, INPUT_PULLUP);      // + zewnętrzne pull-upy 10 kΩ; bez nich niepodłączone piny pływają i zalewają CPU przerwaniami
+    pinMode(4, INPUT_PULLUP);
     pinMode(5, INPUT_PULLUP);
     enc_prev = (PIND >> 4) & 0x03;
-    PCICR |= _BV(PCIE2);
-    PCMSK2 |= _BV(PCINT20) | _BV(PCINT21);
 
-    uint8_t addr = tcan_read_module_address();
-    can_ok = tcan_begin(addr);
-    int r = can_init(&can, addr, CAN_MODULE_EXTRA, DEV_LOGIC_COUNT, &h);
-    addr_ok = r == CAN_OK;
-#if TEST_CAN_DEBUG
-    can_diag_set_sink(&can.diag, tcan_diag_print, 0);
-    Serial.print(F("LOGIC: adres ze zworek = ")); Serial.print(addr);
-    Serial.print(F(" (oczekiwany ")); Serial.print(TEST_ADDR_LOGIC); Serial.println(')');
-    if (addr == CAN_ADDR_MASTER) Serial.println(F("LOGIC: UWAGA adres 0 = adres MASTERA (brak zworek?)"));
-    else if (addr != TEST_ADDR_LOGIC) Serial.println(F("LOGIC: UWAGA master akceptuje tylko adres LOGIC"));
-    Serial.println(can_ok ? F("LOGIC: MCP2515 OK") : F("LOGIC: MCP2515 BRAK ODPOWIEDZI"));
-    Serial.print(F("LOGIC: can_init = ")); Serial.println(r);
-#endif
+    // Losowy start seq: pierwsza zmiana po restarcie nie jest brana za duplikat
+    in_seq = (uint8_t)(micros() ^ analogRead(A2) ^ (analogRead(A3) << 3));
+
+    while (!can_begin(0x7FF, ID_IN_ACK, ID_OUT_SET,
+                      0x7FF, ID_IN_ACK, ID_OUT_SET, ID_IN_ACK, ID_OUT_SET)) {
+        DBG_PRINTLN(F("L CAN INIT FAIL, retry"));
+        delay(1000);
+    }
+    DBG_PRINTLN(F("L CAN OK"));
 }
 
 void loop_LOGIC()
 {
     uint32_t now = millis();
-    loop_count++;
 
-#if TEST_CAN_DEBUG
-    static uint32_t t_dbg;
-    if ((uint16_t)(now - t_dbg) >= 2000) {   // co 2 s: stan modułu
-        t_dbg = now;
-        Serial.print(F("LOGIC: addr_ok=")); Serial.print(addr_ok);
-        Serial.print(F(" can_ok=")); Serial.print(can_ok);
-        Serial.print(F(" running=")); Serial.print(addr_ok && can_is_running(&can));
-        Serial.print(F(" state=")); Serial.print(can.state);
-        Serial.print(F(" flags=0x")); Serial.print(can.flags, HEX);
-        Serial.print(F(" loops=")); Serial.print(loop_count); loop_count = 0;
-        noInterrupts(); uint16_t isr = isr_count; isr_count = 0; interrupts();
-        Serial.print(F(" isr=")); Serial.print(isr);
-        Serial.print(F(" i2c_err=")); Serial.print(i2c_err);
-        Serial.print(F(" btn=0x")); Serial.print(stable, HEX);
-        Serial.print(F(" rep=0x")); Serial.print(reported, HEX);
-        Serial.print(F(" tx=")); Serial.print(tcan_tx_count);
-        Serial.print(F(" busy=")); Serial.print(tcan_tx_busy);
-        Serial.print(F(" lastRxId=0x")); Serial.println(tcan_last_rx_id, HEX);
-    }
-#endif
-
-    if (!addr_ok || !can_ok) {   // zły adres: LED migają wolno (250 ms), brak MCP2515: szybko (100 ms)
-        if ((uint16_t)(now - t_poll) >= (addr_ok ? 100 : 250)) { t_poll = now; leds = (uint8_t)~leds; leds_apply(); }
-        return;
-    }
-
-#if TEST_CAN_DEBUG
-    // Znaczniki etapów w pierwszych obiegach: pokazują, gdzie pętla się zatrzymuje.
-    static uint8_t dbg_pass;
-    bool dbg = dbg_pass < 12;
-    if (dbg) { dbg_pass++; Serial.print(F("LOGIC: pass ")); Serial.print(dbg_pass); Serial.print(F(" t=")); Serial.println(now); }
-    #define DBG(txt) do { if (dbg) Serial.println(F(txt)); } while (0)
-#else
-    #define DBG(txt) do {} while (0)
-#endif
-
-    can_frame_t f;
-    uint8_t nrx = 0;
-    DBG("  recv");
-    while (nrx < 8 && tcan_receive(&f)) { nrx++; can_on_frame(&can, &f); }   // limit: pętla nie może wisieć w odbiorze
-    DBG("  tick");
-    can_tick(&can, now);
-
-    if ((uint16_t)(now - t_poll) >= 2) {
-        t_poll = now;
-        DBG("  buttons");
-        poll_buttons(now);
-    }
-    DBG("  analog");
+    enc_poll();
+    handle_rx();
+    enc_poll();
+    poll_inputs(now);
+    enc_poll();
+    retry_inputs(now);
     poll_analog(now);
-    DBG("  encoder");
-    poll_encoder(now);
-    DBG("  done");
+    enc_poll();
+    can_check_overflow();
+    can_heartbeat(now, 'L');
+
+    if (now - t_summary >= SUMMARY_MS) {
+        t_summary = now;
+        DBG_PRINT(F("L in=0x")); DBG_PRINT(in_stable, HEX);
+        DBG_PRINT(F(" out=0x")); DBG_PRINT(outs, HEX);
+        DBG_PRINT(F(" sw1=")); DBG_PRINT(sw_sent[0]);
+        DBG_PRINT(F(" sw2=")); DBG_PRINT(sw_sent[1]);
+        DBG_PRINT(F(" enc=")); DBG_PRINT(enc_count);
+        DBG_PRINT(F(" tx=")); DBG_PRINT(can_tx_count);
+        DBG_PRINT(F(" busy=")); DBG_PRINT(can_tx_busy);
+        DBG_PRINT(F(" rx=")); DBG_PRINT(can_rx_count);
+        DBG_PRINT(F(" ovr=")); DBG_PRINT(can_rx_ovr);
+        DBG_PRINT(F(" tmo=")); DBG_PRINT(n_timeout);
+        DBG_PRINT(F(" i2c_err=")); DBG_PRINTLN(i2c_err);
+    }
 }
 
 #endif

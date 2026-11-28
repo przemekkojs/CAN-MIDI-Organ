@@ -1,38 +1,30 @@
 #pragma once
 /*
- * Warstwa sprzętowa CAN dla szkiców testowych: natywny, minimalny sterownik
- * MCP2515 (SPI, odczyt w pollingu) + hooki dla can-lib.
- * MCP2515: kwarc 8 MHz, 500 kbit/s, ramki standardowe, filtry sprzętowe
- * (TARGET == własny adres lub broadcast).
+ * Minimalny sterownik MCP2515 (jak w CAN-Ping-Test): 8 MHz, 500 kbit/s,
+ * polling, filtry sprzętowe ustawiane przez rolę w can_begin().
  */
 #include "CAN-MIDI-Organ-Test-CONFIG.h"
 
-#if MODE == 'M'
-#define CAN_TX_PENDING 12   // master obsługuje więcej ramek oczekujących
-#endif
+struct can_frame_t {
+    uint16_t id;
+    uint8_t  len;
+    uint8_t  data[8];
+};
 
-#if TEST_CAN_DEBUG
-#include <can-diag-debug.h>   // pełna diagnostyka - PRZED can-lib.h
-#endif
-#include <can-lib.h>   // biblioteka CAN-lib/ (patrz library.properties)
+// true = MCP2515 odpowiada i jest w trybie normalnym.
+// RXB0: maska m0, filtry f0-f1; RXB1: maska m1, filtry f2-f5 (ID standardowe).
+bool can_begin(uint16_t m0, uint16_t f0, uint16_t f1,
+               uint16_t m1, uint16_t f2, uint16_t f3, uint16_t f4, uint16_t f5);
+// Ramka ID_HEARTBEAT_BASE + adres co HEARTBEAT_MS
+void can_heartbeat(uint32_t now, uint8_t role);
+// false = wszystkie 3 bufory TX zajęte (zwiększa can_tx_busy)
+bool can_tx(uint16_t id, const uint8_t *data, uint8_t len);
+// true = odebrano ramkę standardową
+bool can_rx(can_frame_t *f);
+// Zworki D6-D9 (zwarte do GND = 1)
+uint8_t read_jumper_address();
 
-// Inicjalizacja MCP2515 dla danego adresu (filtry). false = brak odpowiedzi układu.
-bool tcan_begin(uint8_t addr);
-// Pobiera jedną ramkę, jeśli jest dostępna.
-bool tcan_receive(can_frame_t *f);
-// Hooki can-lib
-int tcan_send(const can_frame_t *f, void *user);
-uint32_t tcan_now(void *user);
-// Diagnostyka: liczniki błędów TEC/REC, flagi EFLG, CANSTAT oraz liczniki ramek.
-void tcan_diag(uint8_t *tec, uint8_t *rec, uint8_t *eflg, uint8_t *canstat);
-extern uint16_t tcan_tx_count;      // ramki przyjęte do bufora nadawczego
-extern uint16_t tcan_tx_busy;       // odmowy: wszystkie bufory zajęte
-extern uint16_t tcan_last_rx_id;    // identyfikator ostatniej odebranej ramki
+// Sprawdza EFLG (RX0OVR/RX1OVR): zliczenie i skasowanie przepełnień odbioru
+void can_check_overflow();
 
-#if TEST_CAN_DEBUG
-// Odbiornik zdarzeń diagnostycznych can-lib: wypisuje na Serial.
-void tcan_diag_print(const can_diag_event_t *e, void *user);
-#endif
-
-// Adres modułu ze zworek D6-D9 (zwarte do GND = 1), odczyt jednorazowy.
-uint8_t tcan_read_module_address();
+extern uint16_t can_tx_count, can_tx_busy, can_rx_count, can_rx_ovr;

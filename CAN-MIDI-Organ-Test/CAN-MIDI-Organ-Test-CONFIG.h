@@ -1,53 +1,84 @@
 #pragma once
 /*
- * Konfiguracja wspólna dla architektury testowej (README 2.2 / 3.4).
+ * Konfiguracja testu (bez can-lib, MIDI, EEPROM; rejestry z ACK).
  * Ten sam szkic wgrywa się na trzy Arduino Nano - rolę wybiera MODE.
  */
 #include <Arduino.h>
 
 // M (Master) or P (Presentation) or L (Logic)
+#ifndef MODE
 #define MODE 'M'
+#endif
 
-// 1 = can-lib z pełną diagnostyką (can-diag-debug.h); master wypisuje zdarzenia CAN na Serial
-// (UWAGA: tekst miesza się z MIDI - tylko do debugowania). 0 = wersja lite.
-#define TEST_CAN_DEBUG 1
+// 1 = komunikaty na Serial, 0 = cisza (dotyczy tylko wypisów)
+#define SERIAL_DEBUG             0
 
-// Adresy modułów (zworki D6-D9 w modułach; master ma stały adres 0x0)
-#define TEST_ADDR_LOGIC          0x1
-#define TEST_ADDR_PRESENTATION   0x2
+#if SERIAL_DEBUG
+#define DBG_BEGIN(b)     Serial.begin(b)
+#define DBG_PRINT(...)   Serial.print(__VA_ARGS__)
+#define DBG_PRINTLN(...) Serial.println(__VA_ARGS__)
+#else
+#define DBG_BEGIN(b)     do {} while (0)
+#define DBG_PRINT(...)   do {} while (0)
+#define DBG_PRINTLN(...) do {} while (0)
+#endif
 
-// LED: 0 = LED świeci przy stanie wysokim GPB (bramka MOSFET), 1 = LED podpięty bezpośrednio
-// do GPB (katoda), świeci przy stanie niskim
-#define TEST_LED_ACTIVE_LOW      1
+#define SERIAL_BAUD              115200UL
 
 // Urządzenia I2C
 #define TEST_MCP_I2C_ADDR        0x20   // MCP23017, A0-A2 do GND
 #define TEST_LCD_I2C_ADDR        0x27   // typowo 0x27 lub 0x3F
 
-// MIDI przez Serial (Hairless-MIDISerial)
-#define TEST_MIDI_BAUD           115200UL
-#define TEST_MIDI_CHANNEL        0      // kanał 1
-
-// DEVICE_ID modułu logiki: 0-7 = rejestr (przycisk + LED), 8 = potencjometr, 9 = enkoder
-#define DEV_LOGIC_REG_COUNT      2      // liczba podłączonych przycisków/LED (GPA0..n-1, GPB0..n-1), max 8
-#define DEV_LOGIC_POT            8
-#define DEV_LOGIC_ENCODER        9
-#define DEV_LOGIC_COUNT          10
-
-// DEVICE_ID modułu prezentacji (README 4.6)
-#define DEV_PRES_ACTIVE          1
-#define DEV_PRES_PREPARED        2
-#define DEV_PRES_CRESCENDO       3
-#define DEV_PRES_SWELL1          4
-#define DEV_PRES_SWELL2          5
-#define DEV_PRES_COUNT           5
-
-// Mapowanie MIDI (master)
-#define MIDI_CC_REGISTER_BASE    20     // CC 20-27 = rejestry 0-7 (>=64 = włączony)
-#define MIDI_CC_SWELL            11     // żaluzja 1 (potencjometr)
-#define MIDI_CC_CRESCENDO        13     // stopień crescendo 0-127
-#define MIDI_CC_PREPARED         3      // przygotowana kombinacja; Program Change = aktywna
-
-// Piny wspólne (README 3.2)
+// Piny
 #define PIN_CAN_CS               10
-#define PIN_ADDR0                6      // D6-D9: adres modułu
+#define PIN_ADDR0                6      // D6-D9: zworki (tylko odczyt i wypis)
+
+// Ramki CAN (standardowe 11-bit)
+#define ID_IN_STATE              0x100  // L -> M  [słowo, lo, hi, seq]  ponawiane do IN_ACK
+#define ID_IN_ACK                0x101  // M -> L  [słowo, seq]
+#define ID_OUT_SET               0x102  // M -> L  [słowo, lo, hi, seq]  ponawiane do OUT_ACK
+#define ID_OUT_ACK               0x103  // L -> M  [słowo, seq, lo, hi]
+#define ID_ANALOG                0x110  // L -> M  [kind, lo, hi]        bez potwierdzeń
+#define ID_DISP_A                0x200  // M -> P  [s1, s2, cr (0-120), flagi, prędkość, bank]
+#define ID_DISP_B                0x201  // M -> P  [C lo, C hi, I lo, I hi]
+#define ID_HEARTBEAT_BASE        0x700  // + adres, [rola]
+
+#define ANALOG_SWELL1            1      // 0-1023 (A0 LOGIC)
+#define ANALOG_SWELL2            2      // 0-1023 (A1 LOGIC)
+#define ANALOG_CRESC_CNT         3      // licznik kroków u16, zawijany
+
+// Flagi DISP_A
+#define FL_S1_ACT 0x01
+#define FL_S1_INV 0x02
+#define FL_S2_ACT 0x04
+#define FL_S2_INV 0x08
+#define FL_CR_ACT 0x10
+#define FL_CR_INV 0x20
+
+// Wejścia / wyjścia: słowa 16-bit (słowo = jeden MCP23017, GPA = bity 0-7, GPB = 8-15)
+#define IO_BITS                  128    // stan w masterze: 128 wejść + 128 wyjść
+#define IO_WORDS                 (IO_BITS / 16)
+#define LOGIC_WORDS              1      // obecnie podłączone słowa (MCP 0x20)
+#define IN_MASK                  0x00FF // GPA = przyciski
+#define OUT_MASK                 0xFF00 // GPB = LED (active-low w sprzęcie)
+#define TEST_OUT_SHIFT           8      // test: wejście b przełącza wyjście b+8
+
+#define ADDR_LOGIC               1
+#define ADDR_PRES                2
+
+// Crescendo
+#define CRESC_STEPS_PER_SPEED    1      // kroki enkodera na 1 stopień prędkości
+#define BAR_MAX                  120    // 12 bloków x 5
+
+#define I2C_CLOCK                400000UL   // MCP23017 i LCD (PCF8574 formalnie 100 kHz)
+
+// Czasy [ms]
+#define RETRY_MS                 25     // ponawianie do potwierdzenia
+#define RETRY_MAX                20     // potem TIMEOUT
+#define ANALOG_PERIOD_MS         20     // min. odstęp ANALOG na rodzaj
+#define DISPLAY_MS               100
+#define HEARTBEAT_MS             1000
+#define LOST_MS                  3000
+#define SUMMARY_MS               1000   // podsumowanie na Serial
+#define DEBOUNCE_MS              20
+#define POT_THRESHOLD            3
