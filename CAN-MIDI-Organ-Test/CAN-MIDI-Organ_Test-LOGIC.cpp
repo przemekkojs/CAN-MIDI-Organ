@@ -25,31 +25,29 @@ static int16_t pot_sent = -100;
 static uint16_t enc_sent;
 static uint8_t i2c_err;
 static bool analog_due;
+static uint8_t btn_burst;           // ile razy jeszcze powtórzyć stan po zmianie
+static uint32_t t_burst;
 static uint32_t t_change, t_btn, t_pot, t_enc, t_refresh, t_summary;
 
-// --- enkoder (PCINT2: D4 = CLK, D5 = DT) -------------------------------
+// --- enkoder (polling, bez przerwań: D4 = CLK, D5 = DT) -----------------
+// enc_poll() jest wołane kilka razy w każdym obiegu pętli.
 
-static volatile uint16_t enc_count;
-static volatile int8_t enc_acc;
-static volatile uint8_t enc_prev;
+static uint16_t enc_count;
+static int8_t enc_acc;
+static uint8_t enc_prev;
 
-ISR(PCINT2_vect)
+static void enc_poll()
 {
     static const int8_t tbl[16] = {0, -1, 1, 0, 1, 0, 0, -1, -1, 0, 0, 1, 0, 1, -1, 0};
     uint8_t cur = (PIND >> 4) & 0x03;
+    if (cur == enc_prev) return;
     enc_acc += tbl[(enc_prev << 2) | cur];
     enc_prev = cur;
     if (enc_acc >= 4) { enc_acc = 0; enc_count++; }
     else if (enc_acc <= -4) { enc_acc = 0; enc_count--; }
 }
 
-static uint16_t enc_read()
-{
-    noInterrupts();
-    uint16_t c = enc_count;
-    interrupts();
-    return c;
-}
+static uint16_t enc_read() { return enc_count; }
 
 // --- MCP23017 ------------------------------------------------------------
 
@@ -121,7 +119,7 @@ static void poll_buttons(uint32_t now)
     if (raw != raw_last) { raw_last = raw; t_change = now; }
     if (now - t_change >= DEBOUNCE_MS) stable = raw_last;
     uint8_t diff = stable ^ sent_btn;
-    if (diff) send_buttons(diff);
+    if (diff) { send_buttons(diff); btn_burst = BURST_COUNT; t_burst = now; }
 }
 
 static void poll_pot(uint32_t now, bool force)
@@ -164,8 +162,6 @@ void setup_LOGIC()
     pinMode(4, INPUT_PULLUP);
     pinMode(5, INPUT_PULLUP);
     enc_prev = (PIND >> 4) & 0x03;
-    PCICR |= _BV(PCIE2);
-    PCMSK2 |= _BV(PCINT20) | _BV(PCINT21);
 
     while (!can_begin()) {
         Serial.println(F("L CAN INIT FAIL, retry"));
@@ -178,8 +174,19 @@ void loop_LOGIC()
 {
     uint32_t now = millis();
 
+    enc_poll();
     handle_rx();
+    enc_poll();
     poll_buttons(now);
+    enc_poll();
+    can_check_overflow();
+
+    // Zmiana przycisku idzie kilka razy (zamiast ACK) - zgubiona ramka nie czeka 500 ms
+    if (btn_burst && now - t_burst >= BURST_GAP_MS) {
+        t_burst = now;
+        btn_burst--;
+        send_buttons((1 << DEV_LOGIC_REG_COUNT) - 1);
+    }
 
     // Pełny stan co REFRESH_MS, rozłożony w czasie (MCP2515 ma 3 bufory TX):
     // przyciski od razu, potencjometr i enkoder po połowie okresu.
@@ -193,6 +200,7 @@ void loop_LOGIC()
         analog_refresh = true;
     }
     poll_pot(now, analog_refresh);
+    enc_poll();
     poll_encoder(now, analog_refresh);
 
     if (now - t_summary >= SUMMARY_MS) {
@@ -204,6 +212,7 @@ void loop_LOGIC()
         Serial.print(F(" tx=")); Serial.print(can_tx_count);
         Serial.print(F(" busy=")); Serial.print(can_tx_busy);
         Serial.print(F(" rx=")); Serial.print(can_rx_count);
+        Serial.print(F(" ovr=")); Serial.print(can_rx_ovr);
         Serial.print(F(" i2c_err=")); Serial.println(i2c_err);
     }
 }

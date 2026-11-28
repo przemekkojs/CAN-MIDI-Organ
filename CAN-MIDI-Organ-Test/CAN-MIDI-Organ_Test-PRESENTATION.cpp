@@ -105,6 +105,7 @@ void loop_PRESENTATION()
     can_frame_t f;
     uint8_t n = 0;
 
+    can_check_overflow();
     while (n < 8 && can_rx(&f)) {
         n++;
         if (f.id != ID_PRES_SET || f.len < 3) continue;
@@ -126,6 +127,7 @@ void loop_PRESENTATION()
         Serial.print(F(" cresc=")); Serial.print(cresc);
         Serial.print(F(" rx_pres=")); Serial.print(rx_pres);
         Serial.print(F(" rx=")); Serial.print(can_rx_count);
+        Serial.print(F(" ovr=")); Serial.print(can_rx_ovr);
         Serial.print(F(" tx=")); Serial.print(can_tx_count);
         Serial.print(F(" busy=")); Serial.println(can_tx_busy);
     }

@@ -22,6 +22,8 @@ static uint8_t  cresc;         // 0-127
 static uint16_t enc_last;
 static bool     enc_valid;
 static bool     cresc_due;
+static uint8_t  led_burst;     // ile razy jeszcze powtórzyć LED po zmianie
+static uint32_t t_burst;
 static uint32_t t_refresh, t_summary;
 
 static void send_led(uint8_t i)
@@ -50,6 +52,8 @@ static void on_logic(const can_frame_t *f)
         if (pressed && !(btn_last & bit)) {
             regs ^= bit;
             send_led(dev);
+            led_burst = BURST_COUNT;
+            t_burst = millis();
             Serial.print(F("M BTN ")); Serial.print(dev);
             Serial.println((regs & bit) ? F(" -> REG ON") : F(" -> REG OFF"));
         }
@@ -107,6 +111,13 @@ void loop_MASTER()
         if (f.id == ID_LOGIC_STATE) on_logic(&f);
     }
 
+    can_check_overflow();
+    if (led_burst && now - t_burst >= BURST_GAP_MS) {
+        t_burst = now;
+        led_burst--;
+        for (uint8_t i = 0; i < DEV_LOGIC_REG_COUNT; i++) send_led(i);
+    }
+
     if (now - t_refresh >= REFRESH_MS) {
         t_refresh = now;
         for (uint8_t i = 0; i < DEV_LOGIC_REG_COUNT; i++) send_led(i);
@@ -124,7 +135,8 @@ void loop_MASTER()
         Serial.print(F(" cresc=")); Serial.print(cresc);
         Serial.print(F(" tx=")); Serial.print(can_tx_count);
         Serial.print(F(" busy=")); Serial.print(can_tx_busy);
-        Serial.print(F(" rx=")); Serial.println(can_rx_count);
+        Serial.print(F(" rx=")); Serial.print(can_rx_count);
+        Serial.print(F(" ovr=")); Serial.println(can_rx_ovr);
     }
 }
 

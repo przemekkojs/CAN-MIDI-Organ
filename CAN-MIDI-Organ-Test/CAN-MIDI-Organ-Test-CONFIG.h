@@ -40,3 +40,5 @@
 #define DEBOUNCE_MS              20
 #define SEND_PERIOD_MS           20     // min. odstęp potencjometr / enkoder
 #define POT_THRESHOLD            3
+#define BURST_COUNT              3      // powtórzenia zmiany przycisku / LED
+#define BURST_GAP_MS             5

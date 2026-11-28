@@ -18,7 +18,7 @@
 #define REG_RXB0CTRL  0x60
 #define REG_RXB1CTRL  0x70
 
-uint16_t can_tx_count, can_tx_busy, can_rx_count;
+uint16_t can_tx_count, can_tx_busy, can_rx_count, can_rx_ovr;
 
 static const SPISettings spiCfg(4000000, MSBFIRST, SPI_MODE0);
 
@@ -115,6 +115,17 @@ bool can_rx(can_frame_t *f)
     f->len = dlc;
     can_rx_count++;
     return true;
+}
+
+#define REG_EFLG 0x2D
+
+void can_check_overflow()
+{
+    uint8_t e = rd(REG_EFLG);
+    if (!(e & 0xC0)) return;           // RX1OVR | RX0OVR
+    if (e & 0x40) can_rx_ovr++;
+    if (e & 0x80) can_rx_ovr++;
+    wr(REG_EFLG, (uint8_t)(e & 0x3F)); // kasuje flagi przepełnienia (pozostałe bity tylko do odczytu)
 }
 
 uint8_t read_jumper_address()

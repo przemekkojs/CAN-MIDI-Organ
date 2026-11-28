@@ -20,4 +20,7 @@ bool can_rx(can_frame_t *f);
 // Zworki D6-D9 (zwarte do GND = 1)
 uint8_t read_jumper_address();
 
-extern uint16_t can_tx_count, can_tx_busy, can_rx_count;
+// Sprawdza EFLG (RX0OVR/RX1OVR): zliczenie i skasowanie przepełnień odbioru
+void can_check_overflow();
+
+extern uint16_t can_tx_count, can_tx_busy, can_rx_count, can_rx_ovr;
