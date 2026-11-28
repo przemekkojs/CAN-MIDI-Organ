@@ -6,94 +6,130 @@
 #include "CAN-MIDI-Organ-Test-CAN.h"
 
 /*
- * Master (lite): odbiera ID_LOGIC_STATE z LOGIC.
- *  - wciśnięcie przycisku przełącza rejestr -> ID_LED_SET do LOGIC
- *  - potencjometr -> żaluzja -> ID_PRES_SET dev PRES_SWELL
- *  - licznik enkodera -> różnica -> crescendo 0-127 -> ID_PRES_SET dev PRES_CRESC
- * Co REFRESH_MS ponawia stan LED i prezentacji. Bez MIDI, bez EEPROM.
+ * Master: jedyne źródło prawdy o rejestrach.
+ *  - BTN_EVT [dev, seq]: nowy seq -> przełącz rejestr; zawsze BTN_ACK ze stanem
+ *  - REG_SET do LOGIC ponawiany do REG_ACK; regs zmienia się dopiero po ACK
+ *    (używane do synchronizacji, gdy LOGIC pojawi się na magistrali)
+ *  - ANALOG -> swell / cresc (wartości bezwzględne)
+ *  - DISPLAY do PRESENTATION co DISPLAY_MS
+ *  - heartbeat LOGIC / PRES: LOST po LOST_MS ciszy, BACK po powrocie
  */
 
-#define ENC_MAX_STEP 64   // max zmiana licznika między ramkami (co 20 ms)
+static uint8_t  regs;                          // bit = rejestr włączony
+static uint16_t swell;                         // 0-1023
+static uint8_t  cresc;                         // 0-127
 
-static uint8_t  regs;          // stan rejestrów (bit = rejestr / LED)
-static uint8_t  btn_last;      // ostatni stan przycisków (wykrywanie zbocza)
-static uint16_t swell;         // 0-1023
-static uint8_t  cresc;         // 0-127
-static uint16_t enc_last;
-static bool     enc_valid;
-static bool     cresc_due;
-static uint8_t  led_burst;     // ile razy jeszcze powtórzyć LED po zmianie
-static uint32_t t_burst;
-static uint32_t t_refresh, t_summary;
+static uint8_t  last_seq[DEV_LOGIC_REG_COUNT];
+static uint8_t  seq_valid;                     // bit = last_seq ważny
 
-static void send_led(uint8_t i)
+// Oczekujące REG_SET
+static uint8_t  set_seq[DEV_LOGIC_REG_COUNT];
+static uint8_t  set_on[DEV_LOGIC_REG_COUNT];
+static uint8_t  set_tries[DEV_LOGIC_REG_COUNT];   // 0 = nic nie czeka
+static uint32_t set_t[DEV_LOGIC_REG_COUNT];
+static uint16_t n_timeout;
+
+// Heartbeat
+struct node_t { uint8_t addr; char name; bool alive; uint32_t t_seen; };
+static node_t nodes[2] = { { ADDR_LOGIC, 'L', false, 0 }, { ADDR_PRES, 'P', false, 0 } };
+
+static uint32_t t_display, t_summary;
+
+static void send_reg_frame(uint16_t id, uint8_t dev, uint8_t s, uint8_t on)
 {
-    uint8_t d[4] = { i, (uint8_t)((regs >> i) & 1), 0, 0 };
-    can_tx(ID_LED_SET, d, 4);
+    uint8_t d[3] = { dev, s, on };
+    can_tx(id, d, 3);
 }
 
-static void send_pres(uint8_t dev, uint16_t v)
+static void reg_set(uint8_t dev, bool on)
 {
-    uint8_t d[4] = { dev, (uint8_t)v, (uint8_t)(v >> 8), 0 };
-    can_tx(ID_PRES_SET, d, 4);
+    set_seq[dev]++;
+    set_on[dev] = on ? 1 : 0;
+    set_tries[dev] = 1;
+    set_t[dev] = millis();
+    send_reg_frame(ID_REG_SET, dev, set_seq[dev], set_on[dev]);
 }
 
-static void on_logic(const can_frame_t *f)
+static void on_btn(const can_frame_t *f)
 {
-    if (f->len < 4) return;
-    uint8_t kind = f->data[0], dev = f->data[1];
-    uint16_t v = (uint16_t)(f->data[2] | ((uint16_t)f->data[3] << 8));
-
-    switch (kind) {
-    case KIND_BUTTON: {
-        if (dev >= DEV_LOGIC_REG_COUNT) return;
-        uint8_t bit = (uint8_t)(1 << dev);
-        bool pressed = v != 0;
-        if (pressed && !(btn_last & bit)) {
-            regs ^= bit;
-            send_led(dev);
-            led_burst = BURST_COUNT;
-            t_burst = millis();
-            Serial.print(F("M BTN ")); Serial.print(dev);
-            Serial.println((regs & bit) ? F(" -> REG ON") : F(" -> REG OFF"));
-        }
-        if (pressed) btn_last |= bit; else btn_last &= (uint8_t)~bit;
-        break;
+    if (f->len < 2 || f->data[0] >= DEV_LOGIC_REG_COUNT) return;
+    uint8_t dev = f->data[0], s = f->data[1];
+    uint8_t bit = (uint8_t)(1 << dev);
+    if (!(seq_valid & bit) || s != last_seq[dev]) {
+        last_seq[dev] = s;
+        seq_valid |= bit;
+        regs ^= bit;
+        set_tries[dev] = 0;   // oczekujący REG_SET ma już nieaktualny stan
+        Serial.print(F("M BTN ")); Serial.print(dev);
+        Serial.println((regs & bit) ? F(" -> REG ON") : F(" -> REG OFF"));
     }
-    case KIND_POT:
-        if (v > 1023) return;
-        if (v != swell) {
-            swell = v;
-            send_pres(PRES_SWELL, swell);
-            Serial.print(F("M POT ")); Serial.println(swell);
+    send_reg_frame(ID_BTN_ACK, dev, s, (regs & bit) ? 1 : 0);   // także na duplikat
+}
+
+static void on_reg_ack(const can_frame_t *f)
+{
+    if (f->len < 3 || f->data[0] >= DEV_LOGIC_REG_COUNT) return;
+    uint8_t dev = f->data[0];
+    if (!set_tries[dev] || f->data[1] != set_seq[dev]) return;   // stare / obce ACK
+    set_tries[dev] = 0;
+    uint8_t bit = (uint8_t)(1 << dev);
+    if (f->data[2]) regs |= bit; else regs &= (uint8_t)~bit;
+}
+
+static void on_analog(const can_frame_t *f)
+{
+    if (f->len < 3) return;
+    uint16_t v = (uint16_t)(f->data[1] | ((uint16_t)f->data[2] << 8));
+    if (f->data[0] == ANALOG_SWELL && v <= 1023) swell = v;
+    else if (f->data[0] == ANALOG_CRESC && v <= 127) cresc = (uint8_t)v;
+}
+
+static void on_heartbeat(uint8_t addr, uint32_t now)
+{
+    for (uint8_t i = 0; i < 2; i++) {
+        if (nodes[i].addr != addr) continue;
+        nodes[i].t_seen = now;
+        if (nodes[i].alive) return;
+        nodes[i].alive = true;
+        Serial.print(F("M BACK ")); Serial.println(nodes[i].name);
+        if (addr == ADDR_LOGIC)   // LOGIC (po restarcie) dostaje stan wszystkich diod
+            for (uint8_t d = 0; d < DEV_LOGIC_REG_COUNT; d++) reg_set(d, (regs >> d) & 1);
+    }
+}
+
+static void check_nodes(uint32_t now)
+{
+    for (uint8_t i = 0; i < 2; i++) {
+        if (!nodes[i].alive || now - nodes[i].t_seen < LOST_MS) continue;
+        nodes[i].alive = false;
+        Serial.print(F("M LOST ")); Serial.println(nodes[i].name);
+    }
+}
+
+static void retry_reg_set(uint32_t now)
+{
+    for (uint8_t i = 0; i < DEV_LOGIC_REG_COUNT; i++) {
+        if (!set_tries[i] || now - set_t[i] < RETRY_MS) continue;
+        if (set_tries[i] >= RETRY_MAX) {
+            set_tries[i] = 0;
+            n_timeout++;
+            Serial.print(F("M TIMEOUT REG ")); Serial.println(i);
+            continue;
         }
-        break;
-    case KIND_ENCODER:
-        // Skok > ENC_MAX_STEP = restart LOGIC (licznik od 0) - tylko nowa baza
-        if (enc_valid && abs((int16_t)(v - enc_last)) <= ENC_MAX_STEP) {
-            int16_t st = (int16_t)cresc + (int16_t)(v - enc_last);
-            if (st < 0) st = 0;
-            if (st > 127) st = 127;
-            if (st != cresc) {
-                cresc = (uint8_t)st;
-                send_pres(PRES_CRESC, cresc);
-                Serial.print(F("M CRESC ")); Serial.println(cresc);
-            }
-        }
-        enc_last = v;
-        enc_valid = true;
-        break;
-    default:
-        break;
+        set_tries[i]++;
+        set_t[i] = now;
+        send_reg_frame(ID_REG_SET, i, set_seq[i], set_on[i]);
     }
 }
 
 void setup_MASTER()
 {
     Serial.begin(SERIAL_BAUD);
-    Serial.println(F("MASTER lite start"));
+    Serial.println(F("MASTER start"));
     Serial.print(F("M zworki D6-D9 = ")); Serial.println(read_jumper_address());
-    while (!can_begin()) {
+    // RXB0: 0x100-0x103 i 0x110-0x113; RXB1: heartbeaty 0x700-0x70F
+    while (!can_begin(0x7FC, ID_BTN_EVT, ID_ANALOG,
+                      0x7F0, ID_HEARTBEAT_BASE, ID_HEARTBEAT_BASE, ID_HEARTBEAT_BASE, ID_HEARTBEAT_BASE)) {
         Serial.println(F("M CAN INIT FAIL, retry"));
         delay(1000);
     }
@@ -108,24 +144,21 @@ void loop_MASTER()
 
     while (n < 8 && can_rx(&f)) {
         n++;
-        if (f.id == ID_LOGIC_STATE) on_logic(&f);
+        if (f.id == ID_BTN_EVT) on_btn(&f);
+        else if (f.id == ID_REG_ACK) on_reg_ack(&f);
+        else if (f.id == ID_ANALOG) on_analog(&f);
+        else if ((f.id & 0x7F0) == ID_HEARTBEAT_BASE) on_heartbeat((uint8_t)(f.id & 0x0F), now);
     }
 
     can_check_overflow();
-    if (led_burst && now - t_burst >= BURST_GAP_MS) {
-        t_burst = now;
-        led_burst--;
-        for (uint8_t i = 0; i < DEV_LOGIC_REG_COUNT; i++) send_led(i);
-    }
+    retry_reg_set(now);
+    check_nodes(now);
+    can_heartbeat(now, 'M');
 
-    if (now - t_refresh >= REFRESH_MS) {
-        t_refresh = now;
-        for (uint8_t i = 0; i < DEV_LOGIC_REG_COUNT; i++) send_led(i);
-        send_pres(PRES_SWELL, swell);
-        cresc_due = true;
-    } else if (cresc_due && now - t_refresh >= REFRESH_MS / 2) {
-        cresc_due = false;
-        send_pres(PRES_CRESC, cresc);   // rozłożone w czasie: MCP2515 ma 3 bufory TX
+    if (now - t_display >= DISPLAY_MS) {
+        t_display = now;
+        uint8_t d[4] = { (uint8_t)swell, (uint8_t)(swell >> 8), cresc, regs };
+        can_tx(ID_DISPLAY, d, 4);
     }
 
     if (now - t_summary >= SUMMARY_MS) {
@@ -133,10 +166,13 @@ void loop_MASTER()
         Serial.print(F("M regs=0x")); Serial.print(regs, HEX);
         Serial.print(F(" swell=")); Serial.print(swell);
         Serial.print(F(" cresc=")); Serial.print(cresc);
+        Serial.print(F(" L=")); Serial.print(nodes[0].alive ? 1 : 0);
+        Serial.print(F(" P=")); Serial.print(nodes[1].alive ? 1 : 0);
         Serial.print(F(" tx=")); Serial.print(can_tx_count);
         Serial.print(F(" busy=")); Serial.print(can_tx_busy);
         Serial.print(F(" rx=")); Serial.print(can_rx_count);
-        Serial.print(F(" ovr=")); Serial.println(can_rx_ovr);
+        Serial.print(F(" ovr=")); Serial.print(can_rx_ovr);
+        Serial.print(F(" tmo=")); Serial.println(n_timeout);
     }
 }
 

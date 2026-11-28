@@ -92,7 +92,7 @@ Wszystkie moduły oparte na Nano używają tego samego przypisania pinów dla CA
 | D2 | INT z MCP2515 | Przerwanie przy odebranej ramce |
 | D10 | CS (MCP2515) | |
 | D11 / D12 / D13 | MOSI / MISO / SCK | SPI do MCP2515 |
-| A4 / A5 | SDA / SCL | I2C: MCP23017, LCD |
+| A4 / A5 | SDA / SCL | I2C: MCP23017, LCD. Wymagane pull-upy 4,7 k&Omega; do 5 V na SDA i SCL; MCP23017 musi mieć podpięte zasilanie VDD (pin 9) i VSS (pin 10) - bez tego `Wire` zwraca błąd 2 (NACK adresu) |
 | **D6, D7, D8, D9** | **Adres modułu (bity 0–3)** | Zworki do GND, `INPUT_PULLUP`; odczyt jednorazowy w `setup()` |
 | D3, D4, D5, A0–A3 | Wolne | Do wykorzystania przez funkcję modułu |
 | D0, D1 | Unikać | Serial / USB |

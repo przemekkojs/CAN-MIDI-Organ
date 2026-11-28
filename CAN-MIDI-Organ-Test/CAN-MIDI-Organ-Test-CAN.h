@@ -1,7 +1,7 @@
 #pragma once
 /*
  * Minimalny sterownik MCP2515 (jak w CAN-Ping-Test): 8 MHz, 500 kbit/s,
- * polling, bez filtrów sprzętowych - filtrowanie po ID w kodzie ról.
+ * polling, filtry sprzętowe ustawiane przez rolę w can_begin().
  */
 #include "CAN-MIDI-Organ-Test-CONFIG.h"
 
@@ -11,8 +11,12 @@ struct can_frame_t {
     uint8_t  data[8];
 };
 
-// true = MCP2515 odpowiada i jest w trybie normalnym
-bool can_begin();
+// true = MCP2515 odpowiada i jest w trybie normalnym.
+// RXB0: maska m0, filtry f0-f1; RXB1: maska m1, filtry f2-f5 (ID standardowe).
+bool can_begin(uint16_t m0, uint16_t f0, uint16_t f1,
+               uint16_t m1, uint16_t f2, uint16_t f3, uint16_t f4, uint16_t f5);
+// Ramka ID_HEARTBEAT_BASE + adres co HEARTBEAT_MS
+void can_heartbeat(uint32_t now, uint8_t role);
 // false = wszystkie 3 bufory TX zajęte (zwiększa can_tx_busy)
 bool can_tx(uint16_t id, const uint8_t *data, uint8_t len);
 // true = odebrano ramkę standardową

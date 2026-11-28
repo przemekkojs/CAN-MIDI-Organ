@@ -44,7 +44,14 @@ static uint8_t status()
     return v;
 }
 
-bool can_begin()
+static void wr_id(uint8_t reg, uint16_t id)
+{
+    wr(reg, (uint8_t)(id >> 3));
+    wr((uint8_t)(reg + 1), (uint8_t)((id & 7) << 5));   // EXIDE = 0: tylko ramki standardowe
+}
+
+bool can_begin(uint16_t m0, uint16_t f0, uint16_t f1,
+               uint16_t m1, uint16_t f2, uint16_t f3, uint16_t f4, uint16_t f5)
 {
     pinMode(PIN_CAN_CS, OUTPUT);
     digitalWrite(PIN_CAN_CS, HIGH);
@@ -58,8 +65,12 @@ bool can_begin()
     wr(REG_CNF2, 0x90);
     wr(REG_CNF3, 0x02);
 
-    wr(REG_RXB0CTRL, 0x64);   // odbieraj wszystko (bez filtrów), rollover RXB0 -> RXB1
-    wr(REG_RXB1CTRL, 0x60);
+    // Filtry: RXF0 0x00, RXF1 0x04, RXF2 0x08, RXF3 0x10, RXF4 0x14, RXF5 0x18, RXM0 0x20, RXM1 0x24
+    wr_id(0x20, m0); wr_id(0x24, m1);
+    wr_id(0x00, f0); wr_id(0x04, f1);
+    wr_id(0x08, f2); wr_id(0x10, f3); wr_id(0x14, f4); wr_id(0x18, f5);
+    wr(REG_RXB0CTRL, 0x04);   // RXM=00 (filtry włączone), rollover RXB0 -> RXB1
+    wr(REG_RXB1CTRL, 0x00);
     wr(REG_CANINTE, 0x00);    // polling
 
     wr(REG_CANCTRL, 0x00);    // tryb normalny
@@ -136,4 +147,14 @@ uint8_t read_jumper_address()
         if (digitalRead(PIN_ADDR0 + i) == LOW) id |= (1 << i);
     }
     return id;
+}
+
+void can_heartbeat(uint32_t now, uint8_t role)
+{
+    static uint32_t t;
+    static uint8_t addr = 0xFF;
+    if (addr == 0xFF) addr = read_jumper_address();
+    if (now - t < HEARTBEAT_MS) return;
+    t = now;
+    can_tx((uint16_t)(ID_HEARTBEAT_BASE + addr), &role, 1);
 }

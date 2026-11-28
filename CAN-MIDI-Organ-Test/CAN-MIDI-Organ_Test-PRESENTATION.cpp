@@ -8,9 +8,10 @@
 #include <LiquidCrystal_I2C.h>
 
 /*
- * Prezentacja (lite): LCD 20x4 pokazuje wartości z ID_PRES_SET.
+ * Prezentacja: LCD 20x4 pokazuje dane z ID_DISPLAY (master co DISPLAY_MS).
+ * Niczego nie potwierdza, rysuje tylko po odebraniu ramki.
  *   r0: SWELL[########] 100%
- *   r1: CRESC 127
+ *   r1: CRESC 127  REG 0:1 1:0
  *   r2: RX:nnnnn AGO:nnnnnms
  *   r3: CAN OK / NO DATA / CAN INIT FAIL
  */
@@ -25,7 +26,7 @@
 static LiquidCrystal_I2C lcd(TEST_LCD_I2C_ADDR, 20, 4);
 
 static uint16_t swell;
-static uint8_t cresc;
+static uint8_t cresc, regs;
 static uint8_t dirty = ROW_SWELL | ROW_CRESC;
 static uint16_t rx_pres;
 static uint32_t t_last_rx, t_draw, t_diag, t_summary;
@@ -55,6 +56,8 @@ static void draw(uint32_t now)
         lcd.setCursor(0, 1);
         lcd.print(F("CRESC "));
         print_pad(cresc, 3);
+        lcd.print(F("  REG 0:")); lcd.print(regs & 1);
+        lcd.print(F(" 1:")); lcd.print((regs >> 1) & 1);
     }
     dirty = 0;
 
@@ -78,7 +81,7 @@ static void draw(uint32_t now)
 void setup_PRESENTATION()
 {
     Serial.begin(SERIAL_BAUD);
-    Serial.println(F("PRESENTATION lite start"));
+    Serial.println(F("PRESENTATION start"));
     Serial.print(F("P zworki D6-D9 = ")); Serial.println(read_jumper_address());
 
     Wire.begin();
@@ -89,7 +92,8 @@ void setup_PRESENTATION()
     lcd.setCursor(0, 3);
     lcd.print(F("STARTING"));
 
-    while (!can_begin()) {
+    while (!can_begin(0x7FF, ID_DISPLAY, ID_DISPLAY,
+                      0x7FF, ID_DISPLAY, ID_DISPLAY, ID_DISPLAY, ID_DISPLAY)) {
         Serial.println(F("P CAN INIT FAIL, retry"));
         lcd.setCursor(0, 3);
         lcd.print(F("CAN INIT FAIL "));
@@ -108,13 +112,16 @@ void loop_PRESENTATION()
     can_check_overflow();
     while (n < 8 && can_rx(&f)) {
         n++;
-        if (f.id != ID_PRES_SET || f.len < 3) continue;
-        uint16_t v = (uint16_t)(f.data[1] | ((uint16_t)f.data[2] << 8));
+        if (f.id != ID_DISPLAY || f.len < 4) continue;
+        uint16_t v = (uint16_t)(f.data[0] | ((uint16_t)f.data[1] << 8));
         rx_pres++;
         t_last_rx = now;
-        if (f.data[0] == PRES_SWELL && v <= 1023 && v != swell) { swell = v; dirty |= ROW_SWELL; }
-        else if (f.data[0] == PRES_CRESC && v <= 127 && v != cresc) { cresc = (uint8_t)v; dirty |= ROW_CRESC; }
+        if (v <= 1023 && v != swell) { swell = v; dirty |= ROW_SWELL; }
+        if (f.data[2] <= 127 && f.data[2] != cresc) { cresc = f.data[2]; dirty |= ROW_CRESC; }
+        if (f.data[3] != regs) { regs = f.data[3]; dirty |= ROW_CRESC; }
     }
+
+    can_heartbeat(now, 'P');
 
     if (now - t_draw >= DRAW_MS) {
         t_draw = now;
@@ -125,6 +132,7 @@ void loop_PRESENTATION()
         t_summary = now;
         Serial.print(F("P swell=")); Serial.print(swell);
         Serial.print(F(" cresc=")); Serial.print(cresc);
+        Serial.print(F(" regs=0x")); Serial.print(regs, HEX);
         Serial.print(F(" rx_pres=")); Serial.print(rx_pres);
         Serial.print(F(" rx=")); Serial.print(can_rx_count);
         Serial.print(F(" ovr=")); Serial.print(can_rx_ovr);
