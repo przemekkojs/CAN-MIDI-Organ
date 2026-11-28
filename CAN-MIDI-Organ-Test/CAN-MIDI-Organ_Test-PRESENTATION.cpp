@@ -126,8 +126,24 @@ void setup_PRESENTATION()
     lcd.setCursor(0, 1);
     lcd.print(F("STARTING"));
 
+#if TEST_CAN_DEBUG
+    Wire.beginTransmission(TEST_LCD_I2C_ADDR);
+    Serial.print(F("PRESENTATION: I2C LCD 0x")); Serial.print(TEST_LCD_I2C_ADDR, HEX);
+    Serial.println(Wire.endTransmission() == 0 ? F(" OK") : F(" BRAK ODPOWIEDZI"));
+#endif
+
     can_ok = tcan_begin(addr);
-    addr_ok = can_init(&can, addr, CAN_MODULE_PRESENTER, DEV_PRES_COUNT, &h) == CAN_OK;
+    int r = can_init(&can, addr, CAN_MODULE_PRESENTER, DEV_PRES_COUNT, &h);
+    addr_ok = r == CAN_OK;
+#if TEST_CAN_DEBUG
+    can_diag_set_sink(&can.diag, tcan_diag_print, 0);
+    Serial.print(F("PRESENTATION: adres ze zworek = ")); Serial.print(addr);
+    Serial.print(F(" (oczekiwany ")); Serial.print(TEST_ADDR_PRESENTATION); Serial.println(')');
+    if (addr == CAN_ADDR_MASTER) Serial.println(F("PRESENTATION: UWAGA adres 0 = adres MASTERA (brak zworek?)"));
+    else if (addr != TEST_ADDR_PRESENTATION) Serial.println(F("PRESENTATION: UWAGA master akceptuje tylko adres PRESENTATION"));
+    Serial.println(can_ok ? F("PRESENTATION: MCP2515 OK") : F("PRESENTATION: MCP2515 BRAK ODPOWIEDZI"));
+    Serial.print(F("PRESENTATION: can_init = ")); Serial.println(r);
+#endif
     if (!can_ok) {
         lcd.clear();
         lcd.setCursor(0, 1);
@@ -142,6 +158,20 @@ void setup_PRESENTATION()
 
 void loop_PRESENTATION()
 {
+#if TEST_CAN_DEBUG
+    static uint32_t t_dbg;
+    uint32_t t_now = millis();
+    if ((uint16_t)(t_now - t_dbg) >= 2000) {   // co 2 s: stan modułu
+        t_dbg = t_now;
+        Serial.print(F("PRESENTATION: addr_ok=")); Serial.print(addr_ok);
+        Serial.print(F(" can_ok=")); Serial.print(can_ok);
+        Serial.print(F(" running=")); Serial.print(addr_ok && can_is_running(&can));
+        Serial.print(F(" rx=")); Serial.print(rx_count);
+        Serial.print(F(" tx=")); Serial.print(tcan_tx_count);
+        Serial.print(F(" busy=")); Serial.print(tcan_tx_busy);
+        Serial.print(F(" lastRxId=0x")); Serial.println(tcan_last_rx_id, HEX);
+    }
+#endif
     if (!addr_ok) return;
 
     can_frame_t f;
