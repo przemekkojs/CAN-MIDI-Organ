@@ -223,9 +223,10 @@ Adresowanie MCP23017:
 |---------------|--------|----------------|---------|-------|
 | MCP23017 | SDA | MCU | A4 | A4 na Arduino Nano to SDA |
 | MCP23017 | SCL | MCU | A5 | A5 na Arduino Nano to SCL |
-| MCP23017 | VDD | MCU | 5V ||
-| MCP23017 | VSS | MCU | GND ||
+| MCP23017 | VDD | MCU | 5V | **Wymagane** – bez zasilania układ nie odpowiada, a LOGIC zgłasza `I2C ERR 2` (brak ACK adresu) |
+| MCP23017 | VSS | MCU | GND | Wspólna masa z MCU |
 | MCP23017 | RST | MCU | 5V | Przez rezystor 10 k&Omega; |
+| SDA, SCL | – | MCU | 5V | Pull-up 4,7 k&Omega; na każdej linii I2C (jeden komplet na magistralę) |
 | Enkoder A/B | CLK | MCU | D4 | Podciągany do VCC przez 10 k&Omega;. Odczyt przez polling (bez przerwań) |
 | Enkoder A/B | DT | MCU | D5 | Podciągany do VCC przez 10 k&Omega;. Odczyt przez polling (bez przerwań) |
 | Enkoder A/B | + | MCU | 5V ||
