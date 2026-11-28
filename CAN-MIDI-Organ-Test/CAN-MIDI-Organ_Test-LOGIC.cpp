@@ -78,6 +78,12 @@ static uint8_t mcp_read(uint8_t reg)
     return (uint8_t)Wire.read();
 }
 
+static bool mcp_present()
+{
+    Wire.beginTransmission(TEST_MCP_I2C_ADDR);
+    return Wire.endTransmission() == 0;
+}
+
 static void leds_apply() { mcp_write(MCP_OLATB, TEST_LED_ACTIVE_LOW ? (uint8_t)~leds : leds); }
 
 // --- CAN -------------------------------------------------------------------
@@ -162,6 +168,10 @@ void setup_LOGIC()
 
     Wire.begin();
     Wire.setClock(400000);
+#if TEST_CAN_DEBUG
+    Serial.print(F("LOGIC: I2C MCP23017 0x")); Serial.print(TEST_MCP_I2C_ADDR, HEX);
+    Serial.println(mcp_present() ? F(" OK") : F(" BRAK ODPOWIEDZI"));
+#endif
     mcp_write(MCP_IODIRA, 0xFF);   // przyciski
     mcp_write(MCP_IODIRB, 0x00);   // bramki MOSFET (LED)
     leds_apply();
@@ -172,13 +182,38 @@ void setup_LOGIC()
     PCICR |= _BV(PCIE2);
     PCMSK2 |= _BV(PCINT20) | _BV(PCINT21);
 
-    can_ok = tcan_begin(tcan_read_module_address());
-    addr_ok = can_init(&can, tcan_read_module_address(), CAN_MODULE_EXTRA, DEV_LOGIC_COUNT, &h) == CAN_OK;
+    uint8_t addr = tcan_read_module_address();
+    can_ok = tcan_begin(addr);
+    int r = can_init(&can, addr, CAN_MODULE_EXTRA, DEV_LOGIC_COUNT, &h);
+    addr_ok = r == CAN_OK;
+#if TEST_CAN_DEBUG
+    can_diag_set_sink(&can.diag, tcan_diag_print, 0);
+    Serial.print(F("LOGIC: adres ze zworek = ")); Serial.print(addr);
+    Serial.print(F(" (oczekiwany ")); Serial.print(TEST_ADDR_LOGIC); Serial.println(')');
+    if (addr == CAN_ADDR_MASTER) Serial.println(F("LOGIC: UWAGA adres 0 = adres MASTERA (brak zworek?)"));
+    else if (addr != TEST_ADDR_LOGIC) Serial.println(F("LOGIC: UWAGA master akceptuje tylko adres LOGIC"));
+    Serial.println(can_ok ? F("LOGIC: MCP2515 OK") : F("LOGIC: MCP2515 BRAK ODPOWIEDZI"));
+    Serial.print(F("LOGIC: can_init = ")); Serial.println(r);
+#endif
 }
 
 void loop_LOGIC()
 {
     uint32_t now = millis();
+
+#if TEST_CAN_DEBUG
+    static uint32_t t_dbg;
+    if ((uint16_t)(now - t_dbg) >= 2000) {   // co 2 s: stan modułu
+        t_dbg = now;
+        Serial.print(F("LOGIC: addr_ok=")); Serial.print(addr_ok);
+        Serial.print(F(" can_ok=")); Serial.print(can_ok);
+        Serial.print(F(" running=")); Serial.print(addr_ok && can_is_running(&can));
+        Serial.print(F(" btn=0x")); Serial.print(stable, HEX);
+        Serial.print(F(" tx=")); Serial.print(tcan_tx_count);
+        Serial.print(F(" busy=")); Serial.print(tcan_tx_busy);
+        Serial.print(F(" lastRxId=0x")); Serial.println(tcan_last_rx_id, HEX);
+    }
+#endif
 
     if (!addr_ok || !can_ok) {   // zły adres: LED migają wolno (250 ms), brak MCP2515: szybko (100 ms)
         if ((uint16_t)(now - t_poll) >= (addr_ok ? 100 : 250)) { t_poll = now; leds = (uint8_t)~leds; leds_apply(); }

@@ -162,3 +162,20 @@ uint8_t tcan_read_module_address()
     }
     return id;
 }
+
+#if TEST_CAN_DEBUG
+void tcan_diag_print(const can_diag_event_t *e, void *user)
+{
+    static const char *const names[] = {
+        "?", "TX", "RX", "ACK", "NACK", "RETRY", "UP", "LOST",
+        "ADDR_CONFLICT", "TYPE_CONFLICT", "OVERFLOW"
+    };
+    (void)user;
+    Serial.print('['); Serial.print(millis()); Serial.print(F("] "));
+    Serial.print(e->code <= CAN_DIAG_OVERFLOW ? names[e->code] : names[0]);
+    Serial.print(F(" src=")); Serial.print(e->source, HEX);
+    Serial.print(F(" tgt=")); Serial.print(e->target, HEX);
+    Serial.print(F(" type=0x")); Serial.print(e->type, HEX);
+    Serial.print(F(" st=0x")); Serial.println(e->status, HEX);
+}
+#endif

@@ -29,5 +29,10 @@ extern uint16_t tcan_tx_count;      // ramki przyjęte do bufora nadawczego
 extern uint16_t tcan_tx_busy;       // odmowy: wszystkie bufory zajęte
 extern uint16_t tcan_last_rx_id;    // identyfikator ostatniej odebranej ramki
 
+#if TEST_CAN_DEBUG
+// Odbiornik zdarzeń diagnostycznych can-lib: wypisuje na Serial.
+void tcan_diag_print(const can_diag_event_t *e, void *user);
+#endif
+
 // Adres modułu ze zworek D6-D9 (zwarte do GND = 1), odczyt jednorazowy.
 uint8_t tcan_read_module_address();

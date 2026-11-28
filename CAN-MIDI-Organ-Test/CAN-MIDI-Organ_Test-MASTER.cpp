@@ -188,23 +188,6 @@ static void push_presentation()
     }
 }
 
-#if TEST_CAN_DEBUG
-static void on_diag(const can_diag_event_t *e, void *user)
-{
-    static const char *const names[] = {
-        "?", "TX", "RX", "ACK", "NACK", "RETRY", "UP", "LOST",
-        "ADDR_CONFLICT", "TYPE_CONFLICT", "OVERFLOW"
-    };
-    (void)user;
-    Serial.print('['); Serial.print(millis()); Serial.print(F("] "));
-    Serial.print(e->code <= CAN_DIAG_OVERFLOW ? names[e->code] : names[0]);
-    Serial.print(F(" src=")); Serial.print(e->source, HEX);
-    Serial.print(F(" tgt=")); Serial.print(e->target, HEX);
-    Serial.print(F(" type=0x")); Serial.print(e->type, HEX);
-    Serial.print(F(" st=0x")); Serial.println(e->status, HEX);
-}
-#endif
-
 void setup_MASTER()
 {
     can_hooks_t h = { tcan_send, tcan_now, on_message, on_event, 0 };
@@ -214,7 +197,7 @@ void setup_MASTER()
     bool ok = tcan_begin(CAN_ADDR_MASTER);
     can_init(&can, CAN_ADDR_MASTER, 0, 0, &h);
 #if TEST_CAN_DEBUG
-    can_diag_set_sink(&can.diag, on_diag, 0);
+    can_diag_set_sink(&can.diag, tcan_diag_print, 0);
     Serial.println(ok ? F("MASTER: MCP2515 OK") : F("MASTER: MCP2515 BRAK ODPOWIEDZI"));
 #else
     (void)ok;
