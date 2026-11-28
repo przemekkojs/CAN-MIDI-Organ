@@ -153,7 +153,11 @@ void can_heartbeat(uint32_t now, uint8_t role)
 {
     static uint32_t t;
     static uint8_t addr = 0xFF;
+#if MODE == 'M'
+    addr = 0;                                        // master: adres 0, zworki nieczytane
+#else
     if (addr == 0xFF) addr = read_jumper_address();
+#endif
     if (now - t < HEARTBEAT_MS) return;
     t = now;
     can_tx((uint16_t)(ID_HEARTBEAT_BASE + addr), &role, 1);

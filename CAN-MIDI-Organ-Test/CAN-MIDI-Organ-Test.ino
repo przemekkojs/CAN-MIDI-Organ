@@ -1,6 +1,6 @@
 /*
  * Projekt testowy: trzy Arduino Nano połączone CAN (MCP2515),
- * bez can-lib, MIDI i EEPROM. Rejestry z ACK (master źródłem prawdy),
+ * bez can-lib, MIDI i EEPROM. Wejścia/wyjścia MCP23017 słowami z ACK (master źródłem prawdy),
  * dane ciągłe cyklicznie bez ACK, heartbeat co 1 s, filtry sprzętowe.
  * Rolę wybiera MODE w CAN-MIDI-Organ-Test-CONFIG.h.
  */

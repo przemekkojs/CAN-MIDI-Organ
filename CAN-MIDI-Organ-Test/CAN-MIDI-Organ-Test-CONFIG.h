@@ -21,20 +21,43 @@
 #define PIN_ADDR0                6      // D6-D9: zworki (tylko odczyt i wypis)
 
 // Ramki CAN (standardowe 11-bit)
-#define ID_BTN_EVT               0x100  // LOGIC -> M   [dev, seq]        ponawiane do BTN_ACK
-#define ID_BTN_ACK               0x101  // M -> LOGIC   [dev, seq, on]    potwierdzenie + stan rejestru
-#define ID_REG_SET               0x102  // M -> LOGIC   [dev, seq, on]    ponawiane do REG_ACK
-#define ID_REG_ACK               0x103  // LOGIC -> M   [dev, seq, on]
-#define ID_ANALOG                0x110  // LOGIC -> M   [kind, lo, hi]    bez potwierdzeń
-#define ID_DISPLAY               0x200  // M -> PRES    [swell lo, hi, cresc, regs]
-#define ID_HEARTBEAT_BASE        0x700  // + adres ze zworek, [rola]
+#define ID_IN_STATE              0x100  // L -> M  [słowo, lo, hi, seq]  ponawiane do IN_ACK
+#define ID_IN_ACK                0x101  // M -> L  [słowo, seq]
+#define ID_OUT_SET               0x102  // M -> L  [słowo, lo, hi, seq]  ponawiane do OUT_ACK
+#define ID_OUT_ACK               0x103  // L -> M  [słowo, seq, lo, hi]
+#define ID_ANALOG                0x110  // L -> M  [kind, lo, hi]        bez potwierdzeń
+#define ID_DISP_A                0x200  // M -> P  [s1, s2, cr (0-120), flagi, prędkość, bank]
+#define ID_DISP_B                0x201  // M -> P  [C lo, C hi, I lo, I hi]
+#define ID_HEARTBEAT_BASE        0x700  // + adres, [rola]
 
-#define ANALOG_SWELL             1      // 0-1023
-#define ANALOG_CRESC             2      // 0-127
+#define ANALOG_SWELL1            1      // 0-1023 (A0 LOGIC)
+#define ANALOG_SWELL2            2      // 0-1023 (A1 LOGIC)
+#define ANALOG_CRESC_CNT         3      // licznik kroków u16, zawijany
 
-#define DEV_LOGIC_REG_COUNT      2      // przyciski GPA0..1 / LED GPB0..1
+// Flagi DISP_A
+#define FL_S1_ACT 0x01
+#define FL_S1_INV 0x02
+#define FL_S2_ACT 0x04
+#define FL_S2_INV 0x08
+#define FL_CR_ACT 0x10
+#define FL_CR_INV 0x20
+
+// Wejścia / wyjścia: słowa 16-bit (słowo = jeden MCP23017, GPA = bity 0-7, GPB = 8-15)
+#define IO_BITS                  128    // stan w masterze: 128 wejść + 128 wyjść
+#define IO_WORDS                 (IO_BITS / 16)
+#define LOGIC_WORDS              1      // obecnie podłączone słowa (MCP 0x20)
+#define IN_MASK                  0x00FF // GPA = przyciski
+#define OUT_MASK                 0xFF00 // GPB = LED (active-low w sprzęcie)
+#define TEST_OUT_SHIFT           8      // test: wejście b przełącza wyjście b+8
+
 #define ADDR_LOGIC               1
 #define ADDR_PRES                2
+
+// Crescendo
+#define CRESC_STEPS_PER_SPEED    1      // kroki enkodera na 1 stopień prędkości
+#define BAR_MAX                  120    // 12 bloków x 5
+
+#define I2C_CLOCK                400000UL   // MCP23017 i LCD (PCF8574 formalnie 100 kHz)
 
 // Czasy [ms]
 #define RETRY_MS                 25     // ponawianie do potwierdzenia

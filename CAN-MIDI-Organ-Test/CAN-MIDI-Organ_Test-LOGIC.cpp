@@ -7,34 +7,33 @@
 #include <Wire.h>
 
 /*
- * Warstwa logiki: przyciski MCP23017 GPA0-1 (wciśnięty = 0), LED GPB0-1
- * (katoda do GPB, świeci przy 0), potencjometr A0, enkoder D4/D5 (polling).
- *  - wciśnięcie -> BTN_EVT [dev, seq], ponawiane co RETRY_MS do BTN_ACK
- *  - LED zmienia się WYŁĄCZNIE z ramek mastera (BTN_ACK, REG_SET)
- *  - REG_SET -> wykonaj i odeślij REG_ACK
- *  - żaluzja i crescendo (0-127, liczone tutaj) -> ANALOG przy zmianie, bez ACK
+ * Warstwa logiki: bez własnego stanu - czyta i zapisuje MCP23017 słowem 16-bit.
+ *  - wejścia (IN_MASK) po debounce -> IN_STATE [słowo, lo, hi, seq], ponawiane do IN_ACK
+ *  - OUT_SET -> zapis wyjść (OUT_MASK, active-low) i OUT_ACK
+ *  - żaluzje A0/A1 bezwzględnie, enkoder D4/D5 jako zawijany licznik - ANALOG bez ACK
  */
 
 #define MCP_IODIRA 0x00
-#define MCP_IODIRB 0x01
 #define MCP_GPIOA  0x12
-#define MCP_OLATB  0x15
+#define MCP_OLATA  0x14
 
-static uint8_t leds;                 // bit = LED świeci
-static uint8_t raw_last, stable;     // przyciski, 1 = wciśnięty
 static uint8_t i2c_err;
-static uint32_t t_change, t_btn, t_summary;
+static uint32_t t_summary;
 
-// Oczekujące zgłoszenia przycisków
-static uint8_t  seq[DEV_LOGIC_REG_COUNT];
-static uint8_t  tries[DEV_LOGIC_REG_COUNT];   // 0 = nic nie czeka
-static uint32_t t_try[DEV_LOGIC_REG_COUNT];
+// Wejścia (słowo 0)
+static uint16_t in_raw_last, in_stable, in_sent;
+static uint32_t t_in_change, t_in_rd;
+static uint8_t  in_seq, in_tries;
+static uint32_t t_in_try;
+static uint16_t outs;            // ostatnio zapisane wyjścia (logicznie: 1 = świeci)
 static uint16_t n_timeout;
 
 // Dane ciągłe
-static int16_t  pot_val = -100, pot_sent = -1;
-static uint8_t  cresc, cresc_sent = 0xFF;
-static uint32_t t_pot_tx, t_cresc_tx, t_pot_rd;
+static int16_t  sw_val[2] = { -100, -100 }, sw_sent[2] = { -1, -1 };
+static uint32_t t_sw_tx[2], t_sw_rd;
+static uint16_t enc_count, enc_sent;
+static bool     enc_sent_valid;
+static uint32_t t_enc_tx;
 
 // --- enkoder (polling, bez przerwań: D4 = CLK, D5 = DT) -----------------
 
@@ -48,48 +47,48 @@ static void enc_poll()
     if (cur == enc_prev) return;
     enc_acc += tbl[(enc_prev << 2) | cur];
     enc_prev = cur;
-    if (enc_acc >= 4)       { enc_acc = 0; if (cresc < 127) cresc++; }
-    else if (enc_acc <= -4) { enc_acc = 0; if (cresc > 0) cresc--; }
+    if (enc_acc >= 4)       { enc_acc = 0; enc_count++; }
+    else if (enc_acc <= -4) { enc_acc = 0; enc_count--; }
 }
 
-// --- MCP23017 ------------------------------------------------------------
+// --- MCP23017 (IOCON.BANK = 0: rejestry A/B parami) ----------------------
 
-static void mcp_write(uint8_t reg, uint8_t v)
+static void mcp_write16(uint8_t reg, uint16_t v)
 {
     Wire.beginTransmission(TEST_MCP_I2C_ADDR);
     Wire.write(reg);
-    Wire.write(v);
+    Wire.write((uint8_t)v);          // A
+    Wire.write((uint8_t)(v >> 8));   // B
     i2c_err = Wire.endTransmission();
 }
 
-// 0xFF (nic nie wciśnięte) przy błędzie I2C
-static uint8_t mcp_read(uint8_t reg)
+// Odczyt GPIOAB; false przy błędzie I2C
+static bool mcp_read16(uint8_t reg, uint16_t *v)
 {
     Wire.beginTransmission(TEST_MCP_I2C_ADDR);
     Wire.write(reg);
     i2c_err = Wire.endTransmission();
-    if (i2c_err) return 0xFF;
-    if (Wire.requestFrom((uint8_t)TEST_MCP_I2C_ADDR, (uint8_t)1) != 1) { i2c_err = 9; return 0xFF; }
-    return (uint8_t)Wire.read();
+    if (i2c_err) return false;
+    if (Wire.requestFrom((uint8_t)TEST_MCP_I2C_ADDR, (uint8_t)2) != 2) { i2c_err = 9; return false; }
+    uint8_t a = (uint8_t)Wire.read();
+    uint8_t b = (uint8_t)Wire.read();
+    *v = (uint16_t)(a | ((uint16_t)b << 8));
+    return true;
 }
 
-static void set_led(uint8_t dev, bool on)
+static void write_outs(uint16_t v)
 {
-    uint8_t bit = (uint8_t)(1 << dev);
-    uint8_t nl = on ? (uint8_t)(leds | bit) : (uint8_t)(leds & ~bit);
-    if (nl == leds) return;
-    leds = nl;
-    mcp_write(MCP_OLATB, (uint8_t)~leds);   // active-low
-    Serial.print(F("L LED ")); Serial.print(dev); Serial.print(' '); Serial.println(on ? 1 : 0);
+    outs = (uint16_t)(v & OUT_MASK);
+    mcp_write16(MCP_OLATA, (uint16_t)~outs);   // LED active-low
 }
 
 // --- CAN -----------------------------------------------------------------
 
-static void send_btn(uint8_t dev)
+static void send_in()
 {
-    uint8_t d[2] = { dev, seq[dev] };
-    can_tx(ID_BTN_EVT, d, 2);
-    t_try[dev] = millis();
+    uint8_t d[4] = { 0, (uint8_t)in_sent, (uint8_t)(in_sent >> 8), in_seq };
+    can_tx(ID_IN_STATE, d, 4);
+    t_in_try = millis();
 }
 
 static void handle_rx()
@@ -98,52 +97,49 @@ static void handle_rx()
     uint8_t n = 0;
     while (n < 4 && can_rx(&f)) {
         n++;
-        if (f.len < 3 || f.data[0] >= DEV_LOGIC_REG_COUNT) continue;
-        uint8_t dev = f.data[0], s = f.data[1];
-        bool on = f.data[2] != 0;
-        if (f.id == ID_BTN_ACK) {
-            if (tries[dev] && s == seq[dev]) tries[dev] = 0;   // nasze zgłoszenie potwierdzone
-            set_led(dev, on);                                  // stan mastera wygrywa zawsze
-        } else if (f.id == ID_REG_SET) {
-            set_led(dev, on);
-            uint8_t d[3] = { dev, s, (uint8_t)(on ? 1 : 0) };
-            can_tx(ID_REG_ACK, d, 3);                          // także na duplikat
+        if (f.data[0] >= LOGIC_WORDS) continue;
+        if (f.id == ID_IN_ACK && f.len >= 2) {
+            if (in_tries && f.data[1] == in_seq) in_tries = 0;
+        } else if (f.id == ID_OUT_SET && f.len >= 4) {
+            uint16_t v = (uint16_t)(f.data[1] | ((uint16_t)f.data[2] << 8));
+            if ((v & OUT_MASK) != outs) {
+                write_outs(v);
+                Serial.print(F("L OUT 0x")); Serial.println(outs, HEX);
+            }
+            uint8_t d[4] = { f.data[0], f.data[3], (uint8_t)outs, (uint8_t)(outs >> 8) };
+            can_tx(ID_OUT_ACK, d, 4);   // także na duplikat
         }
     }
 }
 
-static void poll_buttons(uint32_t now)
+static void poll_inputs(uint32_t now)
 {
-    if (now - t_btn < 2) return;
-    t_btn = now;
-    uint8_t raw = (uint8_t)(~mcp_read(MCP_GPIOA) & ((1 << DEV_LOGIC_REG_COUNT) - 1));
-    if (raw != raw_last) { raw_last = raw; t_change = now; }
-    if (now - t_change < DEBOUNCE_MS || raw_last == stable) return;
-
-    uint8_t pressed = (uint8_t)(raw_last & ~stable);   // zbocza wciśnięcia
-    stable = raw_last;
-    for (uint8_t i = 0; i < DEV_LOGIC_REG_COUNT; i++) {
-        if (!(pressed & (1 << i))) continue;
-        seq[i]++;                    // nowe wciśnięcie zastępuje oczekujące
-        tries[i] = 1;
-        send_btn(i);
-        Serial.print(F("L BTN ")); Serial.print(i); Serial.print(F(" seq ")); Serial.println(seq[i]);
-    }
+    if (now - t_in_rd < 2) return;
+    t_in_rd = now;
+    uint16_t v;
+    if (!mcp_read16(MCP_GPIOA, &v)) return;
+    uint16_t raw = (uint16_t)(~v & IN_MASK);   // wciśnięty = 0 -> bit 1
+    if (raw != in_raw_last) { in_raw_last = raw; t_in_change = now; }
+    if (now - t_in_change < DEBOUNCE_MS || in_raw_last == in_stable) return;
+    in_stable = in_raw_last;
+    in_sent = in_stable;
+    in_seq++;
+    in_tries = 1;            // nowy stan zastępuje oczekujący
+    send_in();
+    Serial.print(F("L IN 0x")); Serial.print(in_sent, HEX); Serial.print(F(" seq ")); Serial.println(in_seq);
 }
 
-static void retry_buttons(uint32_t now)
+static void retry_inputs(uint32_t now)
 {
-    for (uint8_t i = 0; i < DEV_LOGIC_REG_COUNT; i++) {
-        if (!tries[i] || now - t_try[i] < RETRY_MS) continue;
-        if (tries[i] >= RETRY_MAX) {
-            tries[i] = 0;
-            n_timeout++;
-            Serial.print(F("L TIMEOUT BTN ")); Serial.println(i);
-            continue;
-        }
-        tries[i]++;
-        send_btn(i);
+    if (!in_tries || now - t_in_try < RETRY_MS) return;
+    if (in_tries >= RETRY_MAX) {
+        in_tries = 0;
+        n_timeout++;
+        Serial.println(F("L TIMEOUT IN"));
+        return;
     }
+    in_tries++;
+    send_in();
 }
 
 static void send_analog(uint8_t kind, uint16_t v)
@@ -154,22 +150,28 @@ static void send_analog(uint8_t kind, uint16_t v)
 
 static void poll_analog(uint32_t now)
 {
-    if (now - t_pot_rd >= 5) {
-        t_pot_rd = now;
-        int16_t v = (int16_t)analogRead(A0);
-        int16_t d = v - pot_val;
-        if (d < 0) d = -d;
-        if (d >= POT_THRESHOLD || ((v == 0 || v == 1023) && v != pot_val)) pot_val = v;   // krańce zawsze dochodzą
+    static const uint8_t pins[2] = { A0, A1 };
+    if (now - t_sw_rd >= 5) {
+        t_sw_rd = now;
+        for (uint8_t i = 0; i < 2; i++) {
+            int16_t v = (int16_t)analogRead(pins[i]);
+            int16_t d = v - sw_val[i];
+            if (d < 0) d = -d;
+            if (d >= POT_THRESHOLD || ((v == 0 || v == 1023) && v != sw_val[i])) sw_val[i] = v;
+        }
     }
-    if (pot_val != pot_sent && now - t_pot_tx >= ANALOG_PERIOD_MS) {
-        t_pot_tx = now;
-        pot_sent = pot_val;
-        send_analog(ANALOG_SWELL, (uint16_t)pot_val);
+    for (uint8_t i = 0; i < 2; i++) {
+        if (sw_val[i] == sw_sent[i] || now - t_sw_tx[i] < ANALOG_PERIOD_MS) continue;
+        t_sw_tx[i] = now;
+        sw_sent[i] = sw_val[i];
+        send_analog((uint8_t)(ANALOG_SWELL1 + i), (uint16_t)sw_val[i]);
     }
-    if (cresc != cresc_sent && now - t_cresc_tx >= ANALOG_PERIOD_MS) {
-        t_cresc_tx = now;
-        cresc_sent = cresc;
-        send_analog(ANALOG_CRESC, cresc);
+    uint16_t c = enc_count;
+    if ((!enc_sent_valid || c != enc_sent) && now - t_enc_tx >= ANALOG_PERIOD_MS) {
+        t_enc_tx = now;
+        enc_sent = c;
+        enc_sent_valid = true;
+        send_analog(ANALOG_CRESC_CNT, c);
     }
 }
 
@@ -182,11 +184,10 @@ void setup_LOGIC()
     Serial.print(F("L zworki D6-D9 = ")); Serial.println(read_jumper_address());
 
     Wire.begin();
-    Wire.setClock(100000);
+    Wire.setClock(I2C_CLOCK);
     Wire.setWireTimeout(3000, true);   // I2C nie może zawiesić pętli
-    mcp_write(MCP_IODIRA, 0xFF);
-    mcp_write(MCP_IODIRB, 0x00);
-    mcp_write(MCP_OLATB, 0xFF);        // LED zgaszone do pierwszej ramki mastera
+    mcp_write16(MCP_IODIRA, (uint16_t)~OUT_MASK);   // 1 = wejście
+    write_outs(0);                                   // LED zgaszone do OUT_SET mastera
     Serial.print(F("L MCP23017 0x")); Serial.print(TEST_MCP_I2C_ADDR, HEX);
     Serial.print(i2c_err ? F(" I2C ERR ") : F(" OK ")); Serial.println(i2c_err);
 
@@ -194,13 +195,11 @@ void setup_LOGIC()
     pinMode(5, INPUT_PULLUP);
     enc_prev = (PIND >> 4) & 0x03;
 
-    // Losowy start seq: pierwsze wciśnięcie po restarcie nie jest brane za duplikat
-    uint8_t r = (uint8_t)(micros() ^ analogRead(A1) ^ (analogRead(A2) << 3));
-    for (uint8_t i = 0; i < DEV_LOGIC_REG_COUNT; i++) seq[i] = (uint8_t)(r + i * 97);
+    // Losowy start seq: pierwsza zmiana po restarcie nie jest brana za duplikat
+    in_seq = (uint8_t)(micros() ^ analogRead(A2) ^ (analogRead(A3) << 3));
 
-    // Przyjmuj tylko BTN_ACK i REG_SET
-    while (!can_begin(0x7FF, ID_BTN_ACK, ID_REG_SET,
-                      0x7FF, ID_BTN_ACK, ID_REG_SET, ID_BTN_ACK, ID_REG_SET)) {
+    while (!can_begin(0x7FF, ID_IN_ACK, ID_OUT_SET,
+                      0x7FF, ID_IN_ACK, ID_OUT_SET, ID_IN_ACK, ID_OUT_SET)) {
         Serial.println(F("L CAN INIT FAIL, retry"));
         delay(1000);
     }
@@ -214,9 +213,9 @@ void loop_LOGIC()
     enc_poll();
     handle_rx();
     enc_poll();
-    poll_buttons(now);
+    poll_inputs(now);
     enc_poll();
-    retry_buttons(now);
+    retry_inputs(now);
     poll_analog(now);
     enc_poll();
     can_check_overflow();
@@ -224,10 +223,11 @@ void loop_LOGIC()
 
     if (now - t_summary >= SUMMARY_MS) {
         t_summary = now;
-        Serial.print(F("L btn=0x")); Serial.print(stable, HEX);
-        Serial.print(F(" led=0x")); Serial.print(leds, HEX);
-        Serial.print(F(" pot=")); Serial.print(pot_sent);
-        Serial.print(F(" cresc=")); Serial.print(cresc);
+        Serial.print(F("L in=0x")); Serial.print(in_stable, HEX);
+        Serial.print(F(" out=0x")); Serial.print(outs, HEX);
+        Serial.print(F(" sw1=")); Serial.print(sw_sent[0]);
+        Serial.print(F(" sw2=")); Serial.print(sw_sent[1]);
+        Serial.print(F(" enc=")); Serial.print(enc_count);
         Serial.print(F(" tx=")); Serial.print(can_tx_count);
         Serial.print(F(" busy=")); Serial.print(can_tx_busy);
         Serial.print(F(" rx=")); Serial.print(can_rx_count);
