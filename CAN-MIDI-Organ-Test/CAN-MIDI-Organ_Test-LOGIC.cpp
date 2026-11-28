@@ -40,10 +40,12 @@ static uint16_t enc_sent;
 static volatile uint16_t enc_count;   // zawijany licznik w "zatrzaskach"
 static volatile int8_t enc_acc;
 static volatile uint8_t enc_prev;
+static volatile uint16_t isr_count;   // diagnostyka: liczba przerwań enkodera
 
 ISR(PCINT2_vect)
 {
     static const int8_t tbl[16] = {0, -1, 1, 0, 1, 0, 0, -1, -1, 0, 0, 1, 0, 1, -1, 0};
+    isr_count++;
     uint8_t cur = (PIND >> 4) & 0x03;
     enc_acc += tbl[(enc_prev << 2) | cur];
     enc_prev = cur;
@@ -198,8 +200,8 @@ void setup_LOGIC()
     mcp_write(MCP_IODIRB, 0x00);   // bramki MOSFET (LED)
     leds_apply();
 
-    pinMode(4, INPUT);             // zewnętrzne pull-upy 10 kΩ
-    pinMode(5, INPUT);
+    pinMode(4, INPUT_PULLUP);      // + zewnętrzne pull-upy 10 kΩ; bez nich niepodłączone piny pływają i zalewają CPU przerwaniami
+    pinMode(5, INPUT_PULLUP);
     enc_prev = (PIND >> 4) & 0x03;
     PCICR |= _BV(PCIE2);
     PCMSK2 |= _BV(PCINT20) | _BV(PCINT21);
@@ -234,6 +236,8 @@ void loop_LOGIC()
         Serial.print(F(" state=")); Serial.print(can.state);
         Serial.print(F(" flags=0x")); Serial.print(can.flags, HEX);
         Serial.print(F(" loops=")); Serial.print(loop_count); loop_count = 0;
+        noInterrupts(); uint16_t isr = isr_count; isr_count = 0; interrupts();
+        Serial.print(F(" isr=")); Serial.print(isr);
         Serial.print(F(" i2c_err=")); Serial.print(i2c_err);
         Serial.print(F(" btn=0x")); Serial.print(stable, HEX);
         Serial.print(F(" rep=0x")); Serial.print(reported, HEX);
