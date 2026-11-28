@@ -84,4 +84,19 @@
 #define SUMMARY_MS               1000   // podsumowanie na Serial
 #define DEBOUNCE_MS              20
 #define POT_THRESHOLD            3
+
+// Cięcia ruchu (0/inne = zachowanie sprzed optymalizacji, do porównań)
+#ifndef DISP_ON_CHANGE
+#define DISP_ON_CHANGE           1      // 1 = DISP tylko przy zmianie + keepalive; 0 = co DISPLAY_MS
+#endif
+#define DISPLAY_MIN_MS           50     // min. odstęp DISP przy zmianie
+#define DISP_KEEPALIVE_MS        1000   // keepalive DISP (odtwarza ekran PRES po restarcie)
+#ifndef POT_BITS
+#define POT_BITS                 7      // rozdzielczość żaluzji w ramce POTS (10 = pełna)
+#endif
+#define ID_POTS                  0x111  // L -> M  [sw1, sw2]: po 1 bajcie (POT_BITS<=8) lub 2 (lo, hi)
+
+#define DIAG_BUF_SIZE            320    // bufor logowania (tylko SERIAL_DEBUG 1)
+
 #include "CAN-MIDI-Organ-Test-UTIL.h"
+#include "CAN-MIDI-Organ-Test-DIAG.h"

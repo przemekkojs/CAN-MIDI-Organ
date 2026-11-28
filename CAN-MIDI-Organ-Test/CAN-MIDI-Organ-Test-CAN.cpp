@@ -162,3 +162,9 @@ void can_heartbeat(uint32_t now, uint8_t role)
     t = now;
     can_tx((uint16_t)(ID_HEARTBEAT_BASE + addr), &role, 1);
 }
+
+#if SERIAL_DEBUG
+// (Task 3 uzupełnia próbkowanie)
+void can_diag_window(can_diag_t *out) { memset(out, 0, sizeof(*out)); }
+void can_diag_tick(uint32_t now) { (void)now; }
+#endif
