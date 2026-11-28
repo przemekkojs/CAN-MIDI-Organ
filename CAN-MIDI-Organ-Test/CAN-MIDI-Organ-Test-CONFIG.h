@@ -6,7 +6,9 @@
 #include <Arduino.h>
 
 // M (Master) or P (Presentation) or L (Logic)
+#ifndef MODE
 #define MODE 'M'
+#endif
 
 #define SERIAL_BAUD              115200UL
 
