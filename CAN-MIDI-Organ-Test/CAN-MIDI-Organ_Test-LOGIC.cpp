@@ -252,16 +252,33 @@ void loop_LOGIC()
         return;
     }
 
+#if TEST_CAN_DEBUG
+    // Znaczniki etapów w pierwszych obiegach: pokazują, gdzie pętla się zatrzymuje.
+    static uint8_t dbg_pass;
+    bool dbg = dbg_pass < 12;
+    if (dbg) { dbg_pass++; Serial.print(F("LOGIC: pass ")); Serial.print(dbg_pass); Serial.print(F(" t=")); Serial.println(now); }
+    #define DBG(txt) do { if (dbg) Serial.println(F(txt)); } while (0)
+#else
+    #define DBG(txt) do {} while (0)
+#endif
+
     can_frame_t f;
-    while (tcan_receive(&f)) can_on_frame(&can, &f);
+    uint8_t nrx = 0;
+    DBG("  recv");
+    while (nrx < 8 && tcan_receive(&f)) { nrx++; can_on_frame(&can, &f); }   // limit: pętla nie może wisieć w odbiorze
+    DBG("  tick");
     can_tick(&can, now);
 
     if ((uint16_t)(now - t_poll) >= 2) {
         t_poll = now;
+        DBG("  buttons");
         poll_buttons(now);
     }
+    DBG("  analog");
     poll_analog(now);
+    DBG("  encoder");
     poll_encoder(now);
+    DBG("  done");
 }
 
 #endif
