@@ -4,223 +4,125 @@
 
 #include "CAN-MIDI-Organ-Test-MASTER.h"
 #include "CAN-MIDI-Organ-Test-CAN.h"
-#include <EEPROM.h>
 
 /*
- * Master (adres 0x0): zamienia zdarzenia z CAN na MIDI (Serial) i odwrotnie.
- *  - przycisk (STATE)  -> przełącza rejestr -> CC 20+i, STATE_SET na LED
- *  - potencjometr      -> CC 11, ABSOLUTE do prezentacji (żaluzja 1)
- *  - enkoder (licznik) -> różnica -> stopień crescendo (CC 13), RELATIVE do prezentacji
- *  - MIDI IN: CC 20-27 steruje rejestrami, CC 3 = przygotowana, Program Change = aktywna
- * Lista modułów (adres -> typ) jest w EEPROM (bajt = adres).
+ * Master (lite): odbiera ID_LOGIC_STATE z LOGIC.
+ *  - wciśnięcie przycisku przełącza rejestr -> ID_LED_SET do LOGIC
+ *  - potencjometr -> żaluzja -> ID_PRES_SET dev PRES_SWELL
+ *  - licznik enkodera -> różnica -> crescendo 0-127 -> ID_PRES_SET dev PRES_CRESC
+ * Co REFRESH_MS ponawia stan LED i prezentacji. Bez MIDI, bez EEPROM.
  */
 
-#define PD_ACTIVE   0x01
-#define PD_PREPARED 0x02
-#define PD_SWELL    0x04
-#define PD_ALL      (PD_ACTIVE | PD_PREPARED | PD_SWELL)
-
-static can_t can;
-
-static uint8_t  regs;          // stan rejestrów (bit = rejestr)
-static uint8_t  regs_dirty;    // rejestry do wysłania do logiki
+static uint8_t  regs;          // stan rejestrów (bit = rejestr / LED)
 static uint8_t  btn_last;      // ostatni stan przycisków (wykrywanie zbocza)
-static uint8_t  pres_dirty;    // PD_* do wysłania do prezentacji
-static int16_t  cresc_delta;   // narosła zmiana crescendo do wysłania
-static uint8_t  cresc_stage;   // 0-127
+static uint16_t swell;         // 0-1023
+static uint8_t  cresc;         // 0-127
 static uint16_t enc_last;
 static bool     enc_valid;
-static uint16_t act_combo, prp_combo, swell;
+static bool     cresc_due;
+static uint32_t t_refresh, t_summary;
 
-// --- MIDI ---------------------------------------------------------------
-
-static void midi_send(uint8_t status, uint8_t d1, uint8_t d2)
+static void send_led(uint8_t i)
 {
-    Serial.write(status | TEST_MIDI_CHANNEL);
-    Serial.write(d1);
-    Serial.write(d2);
+    uint8_t d[4] = { i, (uint8_t)((regs >> i) & 1), 0, 0 };
+    can_tx(ID_LED_SET, d, 4);
 }
 
-static void set_register(uint8_t i, bool on, bool send_midi)
+static void send_pres(uint8_t dev, uint16_t v)
 {
-    uint8_t bit = (uint8_t)(1 << i);
-    if (((regs & bit) != 0) == on) return;
-    if (on) regs |= bit; else regs &= (uint8_t)~bit;
-    regs_dirty |= bit;
-    if (send_midi) midi_send(0xB0, MIDI_CC_REGISTER_BASE + i, on ? 127 : 0);
+    uint8_t d[4] = { dev, (uint8_t)v, (uint8_t)(v >> 8), 0 };
+    can_tx(ID_PRES_SET, d, 4);
 }
 
-static void midi_handle(uint8_t status, uint8_t d1, uint8_t d2)
+static void on_logic(const can_frame_t *f)
 {
-    if ((status & 0x0F) != TEST_MIDI_CHANNEL) return;
-    if ((status & 0xF0) == 0xB0) {
-        if (d1 >= MIDI_CC_REGISTER_BASE && d1 < MIDI_CC_REGISTER_BASE + DEV_LOGIC_REG_COUNT) {
-            set_register(d1 - MIDI_CC_REGISTER_BASE, d2 >= 64, false);
-        } else if (d1 == MIDI_CC_PREPARED) {
-            prp_combo = d2;
-            pres_dirty |= PD_PREPARED;
+    if (f->len < 4) return;
+    uint8_t kind = f->data[0], dev = f->data[1];
+    uint16_t v = (uint16_t)(f->data[2] | ((uint16_t)f->data[3] << 8));
+
+    switch (kind) {
+    case KIND_BUTTON: {
+        if (dev >= DEV_LOGIC_REG_COUNT) return;
+        uint8_t bit = (uint8_t)(1 << dev);
+        bool pressed = v != 0;
+        if (pressed && !(btn_last & bit)) {
+            regs ^= bit;
+            send_led(dev);
+            Serial.print(F("M BTN ")); Serial.print(dev);
+            Serial.println((regs & bit) ? F(" -> REG ON") : F(" -> REG OFF"));
         }
-    } else if ((status & 0xF0) == 0xC0) {
-        act_combo = d1;
-        pres_dirty |= PD_ACTIVE;
+        if (pressed) btn_last |= bit; else btn_last &= (uint8_t)~bit;
+        break;
     }
-}
-
-static void midi_poll()
-{
-    static uint8_t status, n, d[2];
-    while (Serial.available()) {
-        uint8_t b = (uint8_t)Serial.read();
-        if (b >= 0xF8) continue;                 // realtime
-        if (b >= 0xF0) { status = 0; continue; } // SysEx / system - poza zakresem
-        if (b & 0x80) { status = b; n = 0; continue; }
-        if (!status) continue;
-        d[n++] = b;
-        uint8_t need = ((status & 0xF0) == 0xC0 || (status & 0xF0) == 0xD0) ? 1 : 2;
-        if (n >= need) {
-            midi_handle(status, d[0], need == 2 ? d[1] : 0);
-            n = 0;
+    case KIND_POT:
+        if (v > 1023) return;
+        if (v != swell) {
+            swell = v;
+            send_pres(PRES_SWELL, swell);
+            Serial.print(F("M POT ")); Serial.println(swell);
         }
-    }
-}
-
-// --- CAN ----------------------------------------------------------------
-
-static uint8_t on_message(const can_msg_t *m, void *user)
-{
-    (void)user;
-    if (m->source != TEST_ADDR_LOGIC) return CAN_ST_UNKNOWN_DEVICE;
-
-    switch (m->type) {
-    case CAN_MSG_STATE:
-        if (m->device_id >= DEV_LOGIC_REG_COUNT) return CAN_ST_UNKNOWN_DEVICE;
-        {
-            uint8_t bit = (uint8_t)(1 << m->device_id);
-            bool pressed = m->payload[0] != 0;
-            if (pressed && !(btn_last & bit)) set_register(m->device_id, !(regs & bit), true);
-            if (pressed) btn_last |= bit; else btn_last &= (uint8_t)~bit;
-        }
-        return CAN_ST_OK;
-
-    case CAN_MSG_ABSOLUTE:
-        if (m->device_id == DEV_LOGIC_POT) {
-            swell = can_msg_u16(m);
-            midi_send(0xB0, MIDI_CC_SWELL, (uint8_t)(swell >> 9));
-            pres_dirty |= PD_SWELL;
-            return CAN_ST_OK;
-        }
-        if (m->device_id == DEV_LOGIC_ENCODER) {
-            uint16_t v = can_msg_u16(m);
-            if (enc_valid) {
-                int16_t delta = (int16_t)(v - enc_last);
-                int16_t st = (int16_t)cresc_stage + delta;
-                if (st < 0) st = 0;
-                if (st > 127) st = 127;
-                if (st != cresc_stage) {
-                    cresc_stage = (uint8_t)st;
-                    midi_send(0xB0, MIDI_CC_CRESCENDO, cresc_stage);
-                }
-                cresc_delta += delta;
+        break;
+    case KIND_ENCODER:
+        if (enc_valid) {
+            int16_t st = (int16_t)cresc + (int16_t)(v - enc_last);
+            if (st < 0) st = 0;
+            if (st > 127) st = 127;
+            if (st != cresc) {
+                cresc = (uint8_t)st;
+                send_pres(PRES_CRESC, cresc);
+                Serial.print(F("M CRESC ")); Serial.println(cresc);
             }
-            enc_last = v;
-            enc_valid = true;
-            return CAN_ST_OK;
         }
-        return CAN_ST_UNKNOWN_DEVICE;
-
-    default:
-        return CAN_ST_UNKNOWN_TYPE;
-    }
-}
-
-static void on_event(const can_event_t *e, void *user)
-{
-    (void)user;
-    switch (e->type) {
-    case CAN_EVT_NEED_FULL_STATE:
-        if (e->addr == TEST_ADDR_LOGIC) regs_dirty = 0xFF;
-        if (e->addr == TEST_ADDR_PRESENTATION) pres_dirty = PD_ALL;
-        break;
-    case CAN_EVT_MODULE_ONLINE:
-        EEPROM.update(e->addr, e->module_type);
-        break;
-    case CAN_EVT_MODULE_OFFLINE:
-        if (e->addr == TEST_ADDR_LOGIC) {   // crescendo wraca do zera, rejestry zostają
-            if (cresc_stage) { cresc_stage = 0; midi_send(0xB0, MIDI_CC_CRESCENDO, 0); }
-            cresc_delta = 0;
-            enc_valid = false;
-            btn_last = 0;
-        }
-        break;
-    case CAN_EVT_TYPE_CONFLICT:
-        can_master_release(&can, e->addr, 1);   // test: zawsze akceptuj wymianę modułu
+        enc_last = v;
+        enc_valid = true;
         break;
     default:
         break;
-    }
-}
-
-static void push_registers()
-{
-    for (uint8_t i = 0; i < DEV_LOGIC_REG_COUNT; i++) {
-        uint8_t bit = (uint8_t)(1 << i);
-        if (!(regs_dirty & bit)) continue;
-        // przy braku modułu stan zostanie wysłany w ramach pełnego stanu
-        if (can_send_state_set(&can, TEST_ADDR_LOGIC, i, (regs & bit) ? 1 : 0) != CAN_ERR_OVERFLOW)
-            regs_dirty &= (uint8_t)~bit;
-    }
-}
-
-static void push_presentation()
-{
-    if ((pres_dirty & PD_ACTIVE) &&
-        can_send_value_set(&can, TEST_ADDR_PRESENTATION, DEV_PRES_ACTIVE, act_combo) != CAN_ERR_OVERFLOW)
-        pres_dirty &= (uint8_t)~PD_ACTIVE;
-    if ((pres_dirty & PD_PREPARED) &&
-        can_send_value_set(&can, TEST_ADDR_PRESENTATION, DEV_PRES_PREPARED, prp_combo) != CAN_ERR_OVERFLOW)
-        pres_dirty &= (uint8_t)~PD_PREPARED;
-    if ((pres_dirty & PD_SWELL) &&
-        can_send_absolute(&can, TEST_ADDR_PRESENTATION, DEV_PRES_SWELL1, swell) != CAN_ERR_OVERFLOW)
-        pres_dirty &= (uint8_t)~PD_SWELL;
-    if (cresc_delta != 0) {
-        int r = can_send_relative(&can, TEST_ADDR_PRESENTATION, DEV_PRES_CRESCENDO, cresc_delta);
-        if (r != CAN_ERR_OVERFLOW) cresc_delta = 0;
     }
 }
 
 void setup_MASTER()
 {
-    can_hooks_t h = { tcan_send, tcan_now, on_message, on_event, 0 };
-
-    Serial.begin(TEST_MIDI_BAUD);   // MIDI przez Hairless-MIDISerial
-    Serial.println(F("MASTER start"));
-    bool ok = tcan_begin(CAN_ADDR_MASTER);
-    can_init(&can, CAN_ADDR_MASTER, 0, 0, &h);
-#if TEST_CAN_DEBUG
-    can_diag_set_sink(&can.diag, tcan_diag_print, 0);
-    Serial.println(ok ? F("MASTER: MCP2515 OK") : F("MASTER: MCP2515 BRAK ODPOWIEDZI"));
-#else
-    (void)ok;
-#endif
-
-    for (uint8_t a = 1; a <= CAN_ADDR_MAX; a++) {
-        uint8_t t = EEPROM.read(a);
-        if (t != 0 && t != 0xFF) can_master_set_known(&can, a, t);
+    Serial.begin(SERIAL_BAUD);
+    Serial.println(F("MASTER lite start"));
+    Serial.print(F("M zworki D6-D9 = ")); Serial.println(read_jumper_address());
+    while (!can_begin()) {
+        Serial.println(F("M CAN INIT FAIL, retry"));
+        delay(1000);
     }
+    Serial.println(F("M CAN OK"));
 }
 
 void loop_MASTER()
 {
+    uint32_t now = millis();
     can_frame_t f;
+    uint8_t n = 0;
 
-    while (tcan_receive(&f)) {        
-        can_on_frame(&can, &f);
+    while (n < 8 && can_rx(&f)) {
+        n++;
+        if (f.id == ID_LOGIC_STATE) on_logic(&f);
     }
 
-    midi_poll();
-    can_tick(&can, millis());
-    push_registers();
-    push_presentation();
+    if (now - t_refresh >= REFRESH_MS) {
+        t_refresh = now;
+        for (uint8_t i = 0; i < DEV_LOGIC_REG_COUNT; i++) send_led(i);
+        send_pres(PRES_SWELL, swell);
+        cresc_due = true;
+    } else if (cresc_due && now - t_refresh >= REFRESH_MS / 2) {
+        cresc_due = false;
+        send_pres(PRES_CRESC, cresc);   // rozłożone w czasie: MCP2515 ma 3 bufory TX
+    }
+
+    if (now - t_summary >= SUMMARY_MS) {
+        t_summary = now;
+        Serial.print(F("M regs=0x")); Serial.print(regs, HEX);
+        Serial.print(F(" swell=")); Serial.print(swell);
+        Serial.print(F(" cresc=")); Serial.print(cresc);
+        Serial.print(F(" tx=")); Serial.print(can_tx_count);
+        Serial.print(F(" busy=")); Serial.print(can_tx_busy);
+        Serial.print(F(" rx=")); Serial.println(can_rx_count);
+    }
 }
 
 #endif
