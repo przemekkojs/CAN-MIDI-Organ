@@ -10,19 +10,9 @@
 #define MODE 'M'
 #endif
 
-// 1 = komunikaty na Serial, 0 = cisza (dotyczy tylko wypisów)
+// 1 = diagnostyka na Serial (moduł DIAG: linie D/R/E co 1 s), 0 = cisza i brak kodu diagnostyki
 #ifndef SERIAL_DEBUG
 #define SERIAL_DEBUG             0
-#endif
-
-#if SERIAL_DEBUG
-#define DBG_BEGIN(b)     Serial.begin(b)
-#define DBG_PRINT(...)   Serial.print(__VA_ARGS__)
-#define DBG_PRINTLN(...) Serial.println(__VA_ARGS__)
-#else
-#define DBG_BEGIN(b)     do {} while (0)
-#define DBG_PRINT(...)   do {} while (0)
-#define DBG_PRINTLN(...) do {} while (0)
 #endif
 
 #define SERIAL_BAUD              115200UL
@@ -79,7 +69,6 @@
 #define DISPLAY_MS               100
 #define HEARTBEAT_MS             1000
 #define LOST_MS                  3000
-#define SUMMARY_MS               1000   // podsumowanie na Serial
 #define DEBOUNCE_MS              20
 #define POT_THRESHOLD            3
 

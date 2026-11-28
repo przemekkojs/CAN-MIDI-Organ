@@ -256,14 +256,17 @@ Magistrala 500 kbit/s, MCP2515 8 MHz, filtry sprzętowe – każdy węzeł odbie
 | 0x101 IN_ACK | M→L | [słowo, seq] |
 | 0x102 OUT_SET | M→L | [słowo, lo, hi, seq] stan wyjść, ponawiany do OUT_ACK |
 | 0x103 OUT_ACK | L→M | [słowo, seq, lo, hi] |
-| 0x110 ANALOG | L→M | [kind, lo, hi]: 1 = żaluzja 1, 2 = żaluzja 2, 3 = licznik crescendo; max co 20 ms |
-| 0x200 DISP_A | M→P | [s1 0–120, s2 0–120, cr 0–120, flagi, prędkość, bank], co 100 ms |
-| 0x201 DISP_B | M→P | [C lo, C hi, I lo, I hi], co 100 ms |
-| 0x700 + adres | każdy | heartbeat co 1 s; brak przez 3 s = utrata węzła |
+| 0x110 ANALOG | L→M | [kind=3, lo, hi]: licznik kroków crescendo (u16, zawijany); max co 20 ms |
+| 0x111 POTS | L→M | [sw1, sw2]: żaluzje po 1 bajcie (`POT_BITS` ≤ 8, domyślnie 7 bitów) albo po 2 (lo, hi); przy zmianie, max co 20 ms |
+| 0x200 DISP_A | M→P | [s1 0–120, s2 0–120, cr 0–120, flagi, prędkość, bank], przy zmianie (min. 50 ms) + keepalive co 1 s |
+| 0x201 DISP_B | M→P | [C lo, C hi, I lo, I hi], jak DISP_A (obie ramki razem) |
+| 0x700 + adres | każdy | heartbeat co 1 s: [rola, boot_lo, boot_hi]; brak przez 3 s = utrata węzła, zmiana `boot_id` = restart węzła |
 
-Gdy master zobaczy powrót LOGIC, wysyła ponownie wszystkie słowa wyjść (resync diod). Numer `seq` startuje losowo, więc duplikat ramki jest nieszkodliwy.
+Gdy master zobaczy powrót LOGIC (po utracie albo po restarcie wykrytym przez zmianę `boot_id`), zeruje stan wejść i bazę enkodera oraz wysyła ponownie wszystkie słowa wyjść (resync diod). Numer `seq` startuje losowo, więc duplikat ramki jest nieszkodliwy.
 
-Diagnostyka: `SERIAL_DEBUG` w `CAN-MIDI-Organ-Test-CONFIG.h` – `0` = brak jakichkolwiek komunikatów Serial (domyślnie), `1` = pełne logi i podsumowania. Kompilacja roli: `-DMODE=77` (M), `76` (L), `80` (P).
+Flagi ograniczające ruch (CONFIG, do porównań przed/po): `DISP_ON_CHANGE` (1 = DISP tylko przy zmianie plus keepalive 1 s, 0 = co 100 ms) i `POT_BITS` (7 = żaluzje w 7 bitach z histerezą `POT_THRESHOLD`, 10 = pełna dokładność). Pomiar bazowy: `DISP_ON_CHANGE 0` i `POT_BITS 10`.
+
+Diagnostyka: `SERIAL_DEBUG` w `CAN-MIDI-Organ-Test-CONFIG.h` – `0` = brak jakichkolwiek komunikatów Serial i kodu diagnostyki (domyślnie), `1` = moduł `DIAG`: co 1 s linia `D,...` (wspólna) i `R,...` (rola), zdarzenia `E,...` (reset, LOST/BACK/RESTART, timeouty); nagłówki kolumn `# D:` / `# R:` na starcie. Logowanie jest nieblokujące (przy pełnym buforze rośnie `drop`). Podłącz każde Nano osobno (115200 bd) i zapisuj wyjście terminala do plików. Najważniejsze kolumny: `tec`/`rec`/`eflg`/`err_ev` (błędy magistrali CAN – narastające TEC/REC to stan error-passive), `tx_stuck` (ms z zawieszonym buforem TX), `ovr` (przepełnienia RX), `lp_max` (najdłuższa iteracja pętli, µs), `ram_min` (wolny RAM), `ack_max` (opóźnienie potwierdzeń). Kompilacja roli: `-DMODE=77` (M), `76` (L), `80` (P), diagnostyka: `-DSERIAL_DEBUG=1`; skrypt `tools/build-check.ps1` buduje wszystkie warianty.
 
 ---
 
