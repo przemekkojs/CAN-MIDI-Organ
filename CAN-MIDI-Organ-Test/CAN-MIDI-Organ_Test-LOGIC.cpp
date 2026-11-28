@@ -157,6 +157,9 @@ void setup_LOGIC()
 {
     can_hooks_t h = { tcan_send, tcan_now, on_message, on_event, 0 };
 
+    Serial.begin(TEST_MIDI_BAUD);
+    Serial.println(F("LOGIC start"));
+
     Wire.begin();
     Wire.setClock(400000);
     mcp_write(MCP_IODIRA, 0xFF);   // przyciski

@@ -210,6 +210,7 @@ void setup_MASTER()
     can_hooks_t h = { tcan_send, tcan_now, on_message, on_event, 0 };
 
     Serial.begin(TEST_MIDI_BAUD);   // MIDI przez Hairless-MIDISerial
+    Serial.println(F("MASTER start"));
     bool ok = tcan_begin(CAN_ADDR_MASTER);
     can_init(&can, CAN_ADDR_MASTER, 0, 0, &h);
 #if TEST_CAN_DEBUG

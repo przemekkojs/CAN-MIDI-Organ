@@ -118,6 +118,9 @@ void setup_PRESENTATION()
     can_hooks_t h = { tcan_send, tcan_now, on_message, on_event, 0 };
     uint8_t addr = tcan_read_module_address();
 
+    Serial.begin(TEST_MIDI_BAUD);
+    Serial.println(F("PRESENTATION start"));
+
     lcd.init();
     lcd.backlight();
     lcd.setCursor(0, 1);
