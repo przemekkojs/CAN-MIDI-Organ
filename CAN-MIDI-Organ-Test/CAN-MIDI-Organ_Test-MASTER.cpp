@@ -75,7 +75,7 @@ static void retry_out(uint32_t now)
         if (set_tries[w] >= RETRY_MAX) {
             set_tries[w] = 0;
             n_timeout++;
-            Serial.print(F("M TIMEOUT OUT ")); Serial.println(w);
+            DBG_PRINT(F("M TIMEOUT OUT ")); DBG_PRINTLN(w);
             continue;
         }
         set_tries[w]++;
@@ -97,7 +97,7 @@ static void on_in_state(const can_frame_t *f)
         in_seq_valid |= (uint16_t)(1 << w);
         uint16_t pressed = (uint16_t)(v & ~in_bits[w]);
         in_bits[w] = v;
-        Serial.print(F("M IN ")); Serial.print(w); Serial.print(F(" 0x")); Serial.println(v, HEX);
+        DBG_PRINT(F("M IN ")); DBG_PRINT(w); DBG_PRINT(F(" 0x")); DBG_PRINTLN(v, HEX);
         if (pressed) {   // mapowanie testowe: wejście b -> wyjście b + TEST_OUT_SHIFT
             uint16_t t = (uint16_t)((out_target(w) ^ (uint16_t)(pressed << TEST_OUT_SHIFT)) & OUT_MASK);
             out_request(w, t);
@@ -113,7 +113,7 @@ static void on_out_ack(const can_frame_t *f)
     if (!set_tries[w] || f->data[1] != set_seq[w]) return;   // stare / obce ACK
     set_tries[w] = 0;
     out_bits[w] = (uint16_t)(f->data[2] | ((uint16_t)f->data[3] << 8));
-    Serial.print(F("M OUT ")); Serial.print(w); Serial.print(F(" 0x")); Serial.println(out_bits[w], HEX);
+    DBG_PRINT(F("M OUT ")); DBG_PRINT(w); DBG_PRINT(F(" 0x")); DBG_PRINTLN(out_bits[w], HEX);
 }
 
 static void on_cresc_count(uint16_t c)
@@ -122,8 +122,8 @@ static void on_cresc_count(uint16_t c)
     bool rebase = !enc_valid || d > ENC_MAX_STEP || d < -ENC_MAX_STEP;
     enc_last = c;
     enc_valid = true;
-    if (rebase || !cr_act) { cresc_acc = 0; return; }
-    if (cr_inv) d = (int16_t)-d;
+    if (rebase) { cresc_acc = 0; return; }   // flaga aktywności - w przyszłości
+    if (cr_inv) d = (int16_t)-d;             // odwrócenie: zmiana kierunku
 
     int16_t div = (int16_t)(CRESC_STEPS_PER_SPEED * (11 - speed));
     cresc_acc = (int16_t)(cresc_acc + d);
@@ -156,7 +156,7 @@ static void on_heartbeat(uint8_t addr, uint32_t now)
         nodes[i].t_seen = now;
         if (nodes[i].alive) return;
         nodes[i].alive = true;
-        Serial.print(F("M BACK ")); Serial.println(nodes[i].name);
+        DBG_PRINT(F("M BACK ")); DBG_PRINTLN(nodes[i].name);
         if (addr == ADDR_LOGIC) {   // LOGIC (po restarcie): nowa baza enkodera, resync wyjść
             enc_valid = false;
             for (uint8_t w = 0; w < LOGIC_WORDS; w++) out_request(w, out_target(w));
@@ -169,7 +169,7 @@ static void check_nodes(uint32_t now)
     for (uint8_t i = 0; i < 2; i++) {
         if (!nodes[i].alive || now - nodes[i].t_seen < LOST_MS) continue;
         nodes[i].alive = false;
-        Serial.print(F("M LOST ")); Serial.println(nodes[i].name);
+        DBG_PRINT(F("M LOST ")); DBG_PRINTLN(nodes[i].name);
     }
 }
 
@@ -192,14 +192,15 @@ static uint8_t bar(uint16_t v, uint16_t max) { return (uint8_t)(((uint32_t)v * B
 
 static void send_display()
 {
-    uint16_t s1 = sw_inv[0] ? (uint16_t)(1023 - swell[0]) : swell[0];
-    uint16_t s2 = sw_inv[1] ? (uint16_t)(1023 - swell[1]) : swell[1];
+    // Odwrócenie żaluzji: 1024 - analogRead()
+    uint16_t s1 = sw_inv[0] ? (uint16_t)(1024 - swell[0]) : swell[0];
+    uint16_t s2 = sw_inv[1] ? (uint16_t)(1024 - swell[1]) : swell[1];
     uint8_t fl = FL_S1_ACT | FL_S2_ACT;
     if (sw_inv[0]) fl |= FL_S1_INV;
     if (sw_inv[1]) fl |= FL_S2_INV;
     if (cr_act)    fl |= FL_CR_ACT;
     if (cr_inv)    fl |= FL_CR_INV;
-    uint8_t a[6] = { bar(s1, 1023), bar(s2, 1023), bar(cresc_midi, 127), fl, speed, bank };
+    uint8_t a[6] = { bar(s1, 1024), bar(s2, 1024), bar(cresc_midi, 127), fl, speed, bank };
     can_tx(ID_DISP_A, a, 6);
     uint8_t b[4] = { (uint8_t)combo_cur, (uint8_t)(combo_cur >> 8), (uint8_t)combo_next, (uint8_t)(combo_next >> 8) };
     can_tx(ID_DISP_B, b, 4);
@@ -209,16 +210,16 @@ static void send_display()
 
 void setup_MASTER()
 {
-    Serial.begin(SERIAL_BAUD);
-    Serial.println(F("MASTER start"));
+    DBG_BEGIN(SERIAL_BAUD);
+    DBG_PRINTLN(F("MASTER start"));
     for (uint8_t p = 4; p <= 7; p++) pinMode(p, INPUT_PULLUP);   // zworek nie czytamy - adres 0
     // RXB0: 0x100-0x103 i 0x110-0x113; RXB1: heartbeaty 0x700-0x70F
     while (!can_begin(0x7FC, ID_IN_STATE, ID_ANALOG,
                       0x7F0, ID_HEARTBEAT_BASE, ID_HEARTBEAT_BASE, ID_HEARTBEAT_BASE, ID_HEARTBEAT_BASE)) {
-        Serial.println(F("M CAN INIT FAIL, retry"));
+        DBG_PRINTLN(F("M CAN INIT FAIL, retry"));
         delay(1000);
     }
-    Serial.println(F("M CAN OK"));
+    DBG_PRINTLN(F("M CAN OK"));
 }
 
 void loop_MASTER()
@@ -248,20 +249,20 @@ void loop_MASTER()
 
     if (now - t_summary >= SUMMARY_MS) {
         t_summary = now;
-        Serial.print(F("M in=0x")); Serial.print(in_bits[0], HEX);
-        Serial.print(F(" out=0x")); Serial.print(out_bits[0], HEX);
-        Serial.print(F(" sw1=")); Serial.print(swell[0]);
-        Serial.print(F(" sw2=")); Serial.print(swell[1]);
-        Serial.print(F(" cr=")); Serial.print(cresc_midi);
-        Serial.print(F(" spd=")); Serial.print(speed);
-        Serial.print(F(" fl=")); Serial.print(cr_act); Serial.print(cr_inv); Serial.print(sw_inv[0]); Serial.print(sw_inv[1]);
-        Serial.print(F(" L=")); Serial.print(nodes[0].alive ? 1 : 0);
-        Serial.print(F(" P=")); Serial.print(nodes[1].alive ? 1 : 0);
-        Serial.print(F(" tx=")); Serial.print(can_tx_count);
-        Serial.print(F(" busy=")); Serial.print(can_tx_busy);
-        Serial.print(F(" rx=")); Serial.print(can_rx_count);
-        Serial.print(F(" ovr=")); Serial.print(can_rx_ovr);
-        Serial.print(F(" tmo=")); Serial.println(n_timeout);
+        DBG_PRINT(F("M in=0x")); DBG_PRINT(in_bits[0], HEX);
+        DBG_PRINT(F(" out=0x")); DBG_PRINT(out_bits[0], HEX);
+        DBG_PRINT(F(" sw1=")); DBG_PRINT(swell[0]);
+        DBG_PRINT(F(" sw2=")); DBG_PRINT(swell[1]);
+        DBG_PRINT(F(" cr=")); DBG_PRINT(cresc_midi);
+        DBG_PRINT(F(" spd=")); DBG_PRINT(speed);
+        DBG_PRINT(F(" fl=")); DBG_PRINT(cr_act); DBG_PRINT(cr_inv); DBG_PRINT(sw_inv[0]); DBG_PRINT(sw_inv[1]);
+        DBG_PRINT(F(" L=")); DBG_PRINT(nodes[0].alive ? 1 : 0);
+        DBG_PRINT(F(" P=")); DBG_PRINT(nodes[1].alive ? 1 : 0);
+        DBG_PRINT(F(" tx=")); DBG_PRINT(can_tx_count);
+        DBG_PRINT(F(" busy=")); DBG_PRINT(can_tx_busy);
+        DBG_PRINT(F(" rx=")); DBG_PRINT(can_rx_count);
+        DBG_PRINT(F(" ovr=")); DBG_PRINT(can_rx_ovr);
+        DBG_PRINT(F(" tmo=")); DBG_PRINTLN(n_timeout);
     }
 }
 

@@ -10,6 +10,19 @@
 #define MODE 'M'
 #endif
 
+// 1 = komunikaty na Serial, 0 = cisza (dotyczy tylko wypisów)
+#define SERIAL_DEBUG             0
+
+#if SERIAL_DEBUG
+#define DBG_BEGIN(b)     Serial.begin(b)
+#define DBG_PRINT(...)   Serial.print(__VA_ARGS__)
+#define DBG_PRINTLN(...) Serial.println(__VA_ARGS__)
+#else
+#define DBG_BEGIN(b)     do {} while (0)
+#define DBG_PRINT(...)   do {} while (0)
+#define DBG_PRINTLN(...) do {} while (0)
+#endif
+
 #define SERIAL_BAUD              115200UL
 
 // Urządzenia I2C

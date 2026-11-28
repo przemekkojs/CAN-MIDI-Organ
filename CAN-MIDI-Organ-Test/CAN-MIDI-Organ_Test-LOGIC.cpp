@@ -104,7 +104,7 @@ static void handle_rx()
             uint16_t v = (uint16_t)(f.data[1] | ((uint16_t)f.data[2] << 8));
             if ((v & OUT_MASK) != outs) {
                 write_outs(v);
-                Serial.print(F("L OUT 0x")); Serial.println(outs, HEX);
+                DBG_PRINT(F("L OUT 0x")); DBG_PRINTLN(outs, HEX);
             }
             uint8_t d[4] = { f.data[0], f.data[3], (uint8_t)outs, (uint8_t)(outs >> 8) };
             can_tx(ID_OUT_ACK, d, 4);   // także na duplikat
@@ -126,7 +126,7 @@ static void poll_inputs(uint32_t now)
     in_seq++;
     in_tries = 1;            // nowy stan zastępuje oczekujący
     send_in();
-    Serial.print(F("L IN 0x")); Serial.print(in_sent, HEX); Serial.print(F(" seq ")); Serial.println(in_seq);
+    DBG_PRINT(F("L IN 0x")); DBG_PRINT(in_sent, HEX); DBG_PRINT(F(" seq ")); DBG_PRINTLN(in_seq);
 }
 
 static void retry_inputs(uint32_t now)
@@ -135,7 +135,7 @@ static void retry_inputs(uint32_t now)
     if (in_tries >= RETRY_MAX) {
         in_tries = 0;
         n_timeout++;
-        Serial.println(F("L TIMEOUT IN"));
+        DBG_PRINTLN(F("L TIMEOUT IN"));
         return;
     }
     in_tries++;
@@ -179,17 +179,17 @@ static void poll_analog(uint32_t now)
 
 void setup_LOGIC()
 {
-    Serial.begin(SERIAL_BAUD);
-    Serial.println(F("LOGIC start"));
-    Serial.print(F("L zworki D6-D9 = ")); Serial.println(read_jumper_address());
+    DBG_BEGIN(SERIAL_BAUD);
+    DBG_PRINTLN(F("LOGIC start"));
+    DBG_PRINT(F("L zworki D6-D9 = ")); DBG_PRINTLN(read_jumper_address());
 
     Wire.begin();
     Wire.setClock(I2C_CLOCK);
     Wire.setWireTimeout(3000, true);   // I2C nie może zawiesić pętli
     mcp_write16(MCP_IODIRA, (uint16_t)~OUT_MASK);   // 1 = wejście
     write_outs(0);                                   // LED zgaszone do OUT_SET mastera
-    Serial.print(F("L MCP23017 0x")); Serial.print(TEST_MCP_I2C_ADDR, HEX);
-    Serial.print(i2c_err ? F(" I2C ERR ") : F(" OK ")); Serial.println(i2c_err);
+    DBG_PRINT(F("L MCP23017 0x")); DBG_PRINT(TEST_MCP_I2C_ADDR, HEX);
+    DBG_PRINT(i2c_err ? F(" I2C ERR ") : F(" OK ")); DBG_PRINTLN(i2c_err);
 
     pinMode(4, INPUT_PULLUP);
     pinMode(5, INPUT_PULLUP);
@@ -200,10 +200,10 @@ void setup_LOGIC()
 
     while (!can_begin(0x7FF, ID_IN_ACK, ID_OUT_SET,
                       0x7FF, ID_IN_ACK, ID_OUT_SET, ID_IN_ACK, ID_OUT_SET)) {
-        Serial.println(F("L CAN INIT FAIL, retry"));
+        DBG_PRINTLN(F("L CAN INIT FAIL, retry"));
         delay(1000);
     }
-    Serial.println(F("L CAN OK"));
+    DBG_PRINTLN(F("L CAN OK"));
 }
 
 void loop_LOGIC()
@@ -223,17 +223,17 @@ void loop_LOGIC()
 
     if (now - t_summary >= SUMMARY_MS) {
         t_summary = now;
-        Serial.print(F("L in=0x")); Serial.print(in_stable, HEX);
-        Serial.print(F(" out=0x")); Serial.print(outs, HEX);
-        Serial.print(F(" sw1=")); Serial.print(sw_sent[0]);
-        Serial.print(F(" sw2=")); Serial.print(sw_sent[1]);
-        Serial.print(F(" enc=")); Serial.print(enc_count);
-        Serial.print(F(" tx=")); Serial.print(can_tx_count);
-        Serial.print(F(" busy=")); Serial.print(can_tx_busy);
-        Serial.print(F(" rx=")); Serial.print(can_rx_count);
-        Serial.print(F(" ovr=")); Serial.print(can_rx_ovr);
-        Serial.print(F(" tmo=")); Serial.print(n_timeout);
-        Serial.print(F(" i2c_err=")); Serial.println(i2c_err);
+        DBG_PRINT(F("L in=0x")); DBG_PRINT(in_stable, HEX);
+        DBG_PRINT(F(" out=0x")); DBG_PRINT(outs, HEX);
+        DBG_PRINT(F(" sw1=")); DBG_PRINT(sw_sent[0]);
+        DBG_PRINT(F(" sw2=")); DBG_PRINT(sw_sent[1]);
+        DBG_PRINT(F(" enc=")); DBG_PRINT(enc_count);
+        DBG_PRINT(F(" tx=")); DBG_PRINT(can_tx_count);
+        DBG_PRINT(F(" busy=")); DBG_PRINT(can_tx_busy);
+        DBG_PRINT(F(" rx=")); DBG_PRINT(can_rx_count);
+        DBG_PRINT(F(" ovr=")); DBG_PRINT(can_rx_ovr);
+        DBG_PRINT(F(" tmo=")); DBG_PRINT(n_timeout);
+        DBG_PRINT(F(" i2c_err=")); DBG_PRINTLN(i2c_err);
     }
 }
 

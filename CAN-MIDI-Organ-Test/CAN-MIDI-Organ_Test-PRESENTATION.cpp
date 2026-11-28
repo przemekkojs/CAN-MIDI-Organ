@@ -112,9 +112,9 @@ static void render(const uint8_t *a)
 
 void setup_PRESENTATION()
 {
-    Serial.begin(SERIAL_BAUD);
-    Serial.println(F("PRESENTATION start"));
-    Serial.print(F("P zworki D6-D9 = ")); Serial.println(read_jumper_address());
+    DBG_BEGIN(SERIAL_BAUD);
+    DBG_PRINTLN(F("PRESENTATION start"));
+    DBG_PRINT(F("P zworki D6-D9 = ")); DBG_PRINTLN(read_jumper_address());
 
     Wire.begin();
     Wire.setWireTimeout(3000, true);   // I2C nie może zawiesić pętli (przed lcd.init)
@@ -128,11 +128,11 @@ void setup_PRESENTATION()
 
     while (!can_begin(0x7FE, ID_DISP_A, ID_DISP_A,          // 0x200-0x201
                       0x7FE, ID_DISP_A, ID_DISP_A, ID_DISP_A, ID_DISP_A)) {
-        Serial.println(F("P CAN INIT FAIL, retry"));
+        DBG_PRINTLN(F("P CAN INIT FAIL, retry"));
         show_message("CAN INIT FAIL");
         delay(1000);
     }
-    Serial.println(F("P CAN OK"));
+    DBG_PRINTLN(F("P CAN OK"));
     show_message("INITIALISING ...");
 }
 
@@ -164,12 +164,12 @@ void loop_PRESENTATION()
 
     if (now - t_summary >= SUMMARY_MS) {
         t_summary = now;
-        Serial.print(F("P state=")); Serial.print(state);
-        Serial.print(F(" rx_disp=")); Serial.print(rx_disp);
-        Serial.print(F(" rx=")); Serial.print(can_rx_count);
-        Serial.print(F(" ovr=")); Serial.print(can_rx_ovr);
-        Serial.print(F(" tx=")); Serial.print(can_tx_count);
-        Serial.print(F(" busy=")); Serial.println(can_tx_busy);
+        DBG_PRINT(F("P state=")); DBG_PRINT(state);
+        DBG_PRINT(F(" rx_disp=")); DBG_PRINT(rx_disp);
+        DBG_PRINT(F(" rx=")); DBG_PRINT(can_rx_count);
+        DBG_PRINT(F(" ovr=")); DBG_PRINT(can_rx_ovr);
+        DBG_PRINT(F(" tx=")); DBG_PRINT(can_tx_count);
+        DBG_PRINT(F(" busy=")); DBG_PRINTLN(can_tx_busy);
     }
 }
 
