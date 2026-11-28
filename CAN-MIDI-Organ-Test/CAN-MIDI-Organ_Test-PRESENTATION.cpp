@@ -9,7 +9,7 @@
 
 /*
  * Prezentacja (lite): LCD 20x4 pokazuje wartości z ID_PRES_SET.
- *   r0: SWELL [########] 100%
+ *   r0: SWELL[########] 100%
  *   r1: CRESC 127
  *   r2: RX:nnnnn AGO:nnnnnms
  *   r3: CAN OK / NO DATA / CAN INIT FAIL
@@ -20,6 +20,7 @@
 #define BAR_LEN   8
 #define DRAW_MS   100
 #define NO_DATA_MS 2000
+#define DIAG_MS   500
 
 static LiquidCrystal_I2C lcd(TEST_LCD_I2C_ADDR, 20, 4);
 
@@ -27,7 +28,7 @@ static uint16_t swell;
 static uint8_t cresc;
 static uint8_t dirty = ROW_SWELL | ROW_CRESC;
 static uint16_t rx_pres;
-static uint32_t t_last_rx, t_draw, t_summary;
+static uint32_t t_last_rx, t_draw, t_diag, t_summary;
 static int8_t shown_ok = -1;
 
 static void print_pad(uint32_t v, uint8_t width)
@@ -44,7 +45,7 @@ static void draw(uint32_t now)
         uint8_t pct = (uint8_t)(((uint32_t)swell * 100UL + 511UL) / 1023UL);
         uint8_t fill = (uint8_t)(((uint32_t)swell * BAR_LEN + 511UL) / 1023UL);
         lcd.setCursor(0, 0);
-        lcd.print(F("SWELL ["));
+        lcd.print(F("SWELL["));   // 6+8+2+3+1 = 20 kolumn
         for (uint8_t i = 0; i < BAR_LEN; i++) lcd.print(i < fill ? '#' : ' ');
         lcd.print(F("] "));
         print_pad(pct, 3);
@@ -57,6 +58,9 @@ static void draw(uint32_t now)
     }
     dirty = 0;
 
+    // Wiersze diagnostyczne rzadziej: zapis LCD blokuje pętlę, a MCP2515 ma tylko 2 bufory RX
+    if (now - t_diag < DIAG_MS) return;
+    t_diag = now;
     uint32_t ago = now - t_last_rx;
     lcd.setCursor(0, 2);
     lcd.print(F("RX:")); print_pad(rx_pres, 5);
@@ -77,8 +81,9 @@ void setup_PRESENTATION()
     Serial.println(F("PRESENTATION lite start"));
     Serial.print(F("P zworki D6-D9 = ")); Serial.println(read_jumper_address());
 
+    Wire.begin();
+    Wire.setWireTimeout(3000, true);   // I2C nie może zawiesić pętli (przed lcd.init)
     lcd.init();
-    Wire.setWireTimeout(3000, true);   // I2C nie może zawiesić pętli
     lcd.backlight();
     lcd.clear();
     lcd.setCursor(0, 3);

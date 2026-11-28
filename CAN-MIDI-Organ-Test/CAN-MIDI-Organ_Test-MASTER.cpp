@@ -13,6 +13,8 @@
  * Co REFRESH_MS ponawia stan LED i prezentacji. Bez MIDI, bez EEPROM.
  */
 
+#define ENC_MAX_STEP 64   // max zmiana licznika między ramkami (co 20 ms)
+
 static uint8_t  regs;          // stan rejestrów (bit = rejestr / LED)
 static uint8_t  btn_last;      // ostatni stan przycisków (wykrywanie zbocza)
 static uint16_t swell;         // 0-1023
@@ -63,7 +65,8 @@ static void on_logic(const can_frame_t *f)
         }
         break;
     case KIND_ENCODER:
-        if (enc_valid) {
+        // Skok > ENC_MAX_STEP = restart LOGIC (licznik od 0) - tylko nowa baza
+        if (enc_valid && abs((int16_t)(v - enc_last)) <= ENC_MAX_STEP) {
             int16_t st = (int16_t)cresc + (int16_t)(v - enc_last);
             if (st < 0) st = 0;
             if (st > 127) st = 127;
