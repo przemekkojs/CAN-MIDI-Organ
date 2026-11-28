@@ -69,11 +69,15 @@ static void mcp_write(uint8_t reg, uint8_t v)
     Wire.endTransmission();
 }
 
+static uint8_t i2c_err;         // ostatni kod Wire.endTransmission() przy odczycie (0 = OK)
+static uint32_t loop_count;     // diagnostyka: liczba obiegów loop()
+
 static uint8_t mcp_read(uint8_t reg)
 {
     Wire.beginTransmission(TEST_MCP_I2C_ADDR);
     Wire.write(reg);
-    if (Wire.endTransmission() != 0) return 0xFF;   // brak układu = nic nie wciśnięte
+    i2c_err = Wire.endTransmission();
+    if (i2c_err != 0) return 0xFF;   // brak układu = nic nie wciśnięte
     if (Wire.requestFrom((uint8_t)TEST_MCP_I2C_ADDR, (uint8_t)1) != 1) return 0xFF;
     return (uint8_t)Wire.read();
 }
@@ -121,6 +125,14 @@ static void on_event(const can_event_t *e, void *user)
 static void poll_buttons(uint32_t now)
 {
     uint8_t raw = (uint8_t)~mcp_read(MCP_GPIOA);
+#if TEST_CAN_DEBUG
+    static uint8_t dbg_raw = 0xA5;
+    if (raw != dbg_raw) {
+        dbg_raw = raw;
+        Serial.print(F("LOGIC: GPIOA raw(1=wcisniety)=0x")); Serial.print(raw, HEX);
+        Serial.print(F(" i2c_err=")); Serial.println(i2c_err);
+    }
+#endif
     if (raw != raw_last) { raw_last = raw; t_change = now; }
     if ((uint16_t)(now - t_change) >= DEBOUNCE_MS) stable = raw_last;
 
@@ -130,8 +142,18 @@ static void poll_buttons(uint32_t now)
         if (!(diff & bit)) continue;
         // sukces = ramka przyjęta do wysłania (ACK obsługuje biblioteka);
         // przed SYSTEM_READY ramka nie jest przyjmowana, więc stan trafi do mastera później
-        if (can_send_state(&can, CAN_ADDR_MASTER, i, (stable & bit) ? 1 : 0) == CAN_OK)
-            reported ^= bit;
+        int r = can_send_state(&can, CAN_ADDR_MASTER, i, (stable & bit) ? 1 : 0);
+        if (r == CAN_OK) reported ^= bit;
+#if TEST_CAN_DEBUG
+        else {
+            static uint32_t t_err;
+            if ((uint16_t)(millis() - t_err) >= 1000) {
+                t_err = millis();
+                Serial.print(F("LOGIC: can_send_state(dev ")); Serial.print(i);
+                Serial.print(F(") = ")); Serial.println(r);
+            }
+        }
+#endif
     }
 }
 
@@ -200,6 +222,7 @@ void setup_LOGIC()
 void loop_LOGIC()
 {
     uint32_t now = millis();
+    loop_count++;
 
 #if TEST_CAN_DEBUG
     static uint32_t t_dbg;
@@ -208,7 +231,12 @@ void loop_LOGIC()
         Serial.print(F("LOGIC: addr_ok=")); Serial.print(addr_ok);
         Serial.print(F(" can_ok=")); Serial.print(can_ok);
         Serial.print(F(" running=")); Serial.print(addr_ok && can_is_running(&can));
+        Serial.print(F(" state=")); Serial.print(can.state);
+        Serial.print(F(" flags=0x")); Serial.print(can.flags, HEX);
+        Serial.print(F(" loops=")); Serial.print(loop_count); loop_count = 0;
+        Serial.print(F(" i2c_err=")); Serial.print(i2c_err);
         Serial.print(F(" btn=0x")); Serial.print(stable, HEX);
+        Serial.print(F(" rep=0x")); Serial.print(reported, HEX);
         Serial.print(F(" tx=")); Serial.print(tcan_tx_count);
         Serial.print(F(" busy=")); Serial.print(tcan_tx_busy);
         Serial.print(F(" lastRxId=0x")); Serial.println(tcan_last_rx_id, HEX);
