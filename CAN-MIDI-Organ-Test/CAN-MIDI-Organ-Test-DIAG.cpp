@@ -28,6 +28,8 @@ static uint16_t wf[9];
 static uint32_t lp_sum, lp_max, loops;
 static uint32_t t_prev_us, t_win, t_tick;
 static bool     started;
+static bool     r_pending;                  // linia R idzie w następnej iteracji (koszt emisji rozłożony)
+static uint32_t emit_cur, emit_prev;        // czas emisji (µs): max z poprzedniego okna
 static int16_t  ram_min = 32767;
 
 extern int __heap_start, *__brkval;
@@ -135,20 +137,23 @@ void diag_begin(char role)
 {
     role_c = role;
     Serial.begin(SERIAL_BAUD);
-    Serial.println(F("# D: ms,role,loops,lp_avg,lp_max,ram_min,tec,rec,eflg,err_ev,txerr,mloa,tx_stuck,tx,busy,rx,ovr,rxq_max,cpu_can,cpu_bus,cpu_an,mx_can,mx_bus,mx_an,f_in,f_inack,f_outset,f_outack,f_an,f_pots,f_da,f_db,f_hb,drop"));
+    Serial.println(F("# D: ms,role,loops,lp_avg,lp_max,ram_min,tec,rec,eflg,err_ev,txerr,mloa,tx_stuck,tx,busy,rx,ovr,rxq_max,cpu_can,cpu_bus,cpu_an,mx_can,mx_bus,mx_an,f_in,f_inack,f_outset,f_outack,f_an,f_pots,f_da,f_db,f_hb,drop,emit_us"));
     if (role == 'L')      Serial.println(F("# R: in_raw,in_acc,in_tx,in_retry,in_tmo,ack_avg,ack_max,pot_ev,pot_tx,enc_steps,enc_bad,enc_tx,i2c_err,wire_to,i2c_max"));
     else if (role == 'M') Serial.println(F("# R: in_new,in_dup,out_tx,out_retry,out_tmo,ack_avg,ack_max,cr_steps,disp_tx,disp_skip,lost,back,restart,hb_gap_l,hb_gap_p"));
     else                  Serial.println(F("# R: disp_rx,gap_max,rend,chars,rend_max,i2c_err,wire_to"));
     Serial.flush();
     uint8_t r = MCUSR;   // na bootloaderze, który kasuje MCUSR, wynik może być 0
     MCUSR = 0;
-    diag_event(F("RST"), r, 0);
+    diag_event(F("RST"), r, can_boot_id());   // boot_id: do oceny, jak często się powtarza
 }
 
 // --- emisja okna ---------------------------------------------------------
 
-static void emit(uint32_t now)
+// Faza 1: linia D (wspólna); resetuje licznik pętli, sekcje, ramki i okno CAN
+static void emit_d(uint32_t now)
 {
+    emit_prev = emit_cur;
+    emit_cur = 0;
     can_diag_t cd;
     can_diag_window(&cd);
 
@@ -164,8 +169,20 @@ static void emit(uint32_t now)
     for (uint8_t i = 0; i < DS_COUNT; i++) field_u(ws_max[i]);
     for (uint8_t i = 0; i < 9; i++) field_u(wf[i]);
     field_u(dg_drop);
+    field_u(emit_prev);
     line_end();
 
+    loops = 0; lp_sum = 0; lp_max = 0;
+    memset(ws_sum, 0, sizeof(ws_sum)); memset(ws_max, 0, sizeof(ws_max));
+    memset(wf, 0, sizeof(wf));
+    r_pending = true;
+}
+
+// Faza 2 (następna iteracja): linia R zależna od roli; resetuje liczniki zdarzeń. Okna D i R mogą się
+// różnić o jedną iterację pętli.
+static void emit_r()
+{
+    r_pending = false;
     const uint16_t ack_avg = wa_n[DA_ACK] ? (uint16_t)(wa_sum[DA_ACK] / wa_n[DA_ACK]) : 0;
     line_begin('R');
     if (role_c == 'L') {
@@ -187,11 +204,8 @@ static void emit(uint32_t now)
     }
     line_end();
 
-    loops = 0; lp_sum = 0; lp_max = 0;
     memset(wc, 0, sizeof(wc)); memset(wm, 0, sizeof(wm));
     memset(wa_sum, 0, sizeof(wa_sum)); memset(wa_n, 0, sizeof(wa_n));
-    memset(ws_sum, 0, sizeof(ws_sum)); memset(ws_max, 0, sizeof(ws_max));
-    memset(wf, 0, sizeof(wf));
 }
 
 void diag_loop(uint32_t now)
@@ -206,7 +220,10 @@ void diag_loop(uint32_t now)
     }
     ram_sample();
     if (now - t_tick >= 10) { t_tick = now; can_diag_tick(now); }
-    if (now - t_win >= 1000) { t_win = now; emit(now); }
+    uint32_t te = micros();
+    if (r_pending) emit_r();
+    else if (now - t_win >= 1000) { t_win = now; emit_d(now); }
+    if (micros() - te > emit_cur) emit_cur = micros() - te;
     pump();
     t_prev_us = micros();   // okres liczony bez kosztu samej diagnostyki
 }

@@ -40,6 +40,7 @@ static uint16_t enc_last;
 static bool     enc_valid;
 static int16_t  cresc_acc;
 static uint8_t  speed = 10;              // 1-10
+static bool     speed_seen;
 static uint8_t  bank;                    // 0-99
 static uint16_t combo_cur, combo_next;   // 0-9999
 static bool     cr_act, cr_inv, sw_inv[2];
@@ -208,7 +209,7 @@ static void on_heartbeat(const can_frame_t *f, uint32_t now)
 
         if (restart) {
             DIAG_COUNT(DC_RESTART);
-            DIAG_EVENT(F("RESTART"), n.name, 0);
+            DIAG_EVENT(F("RESTART"), n.name, n.boot);
         } else {
             DIAG_COUNT(DC_BACK);
             DIAG_EVENT(F("BACK"), n.name, 0);
@@ -238,7 +239,8 @@ static void poll_local(uint32_t now)
     cr_inv    = digitalRead(5) == LOW;
     sw_inv[0] = digitalRead(6) == LOW;
     sw_inv[1] = digitalRead(7) == LOW;
-    speed = (uint8_t)(1 + ((uint32_t)analogRead(A0) * 10UL) / 1024UL);   // 1-10
+    speed = speed_quant((int16_t)analogRead(A0), speed_seen ? speed : 0, POT_THRESHOLD);   // 1-10 z histerezą
+    speed_seen = true;
 }
 
 // --- prezentacja ---------------------------------------------------------
@@ -274,15 +276,17 @@ static void maybe_send_display(uint32_t now)
     bool changed = !disp_valid || memcmp(a, last_a, sizeof(a)) != 0 || memcmp(b, last_b, sizeof(b)) != 0;
     bool send = (changed && now - t_disp_tx >= DISPLAY_MIN_MS) || now - t_disp_tx >= DISP_KEEPALIVE_MS;
     if (!send) { if (tick) DIAG_COUNT(DC_DISP_SKIP); return; }
-    memcpy(last_a, a, sizeof(a));
-    memcpy(last_b, b, sizeof(b));
-    disp_valid = true;
 #else
     if (!tick) return;
 #endif
+    // Stan "wysłane" zapisujemy dopiero po udanej wysyłce obu ramek (bufory TX mogą być zajęte)
+    if (!can_tx(ID_DISP_A, a, 6) || !can_tx(ID_DISP_B, b, 4)) return;
+#if DISP_ON_CHANGE
+    memcpy(last_a, a, sizeof(a));
+    memcpy(last_b, b, sizeof(b));
+    disp_valid = true;
+#endif
     t_disp_tx = now;
-    can_tx(ID_DISP_A, a, 6);
-    can_tx(ID_DISP_B, b, 4);
     DIAG_COUNT(DC_DISP_TX);
 }
 

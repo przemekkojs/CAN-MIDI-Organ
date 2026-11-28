@@ -28,6 +28,14 @@ constexpr uint8_t bar_scale(uint16_t v, uint16_t max)
 
 constexpr uint16_t pot_invert(uint16_t v, uint16_t max) { return (uint16_t)(max - v); }
 
+// Prędkość 1-10 z ADC (raw 0-1023); prev 0 = brak. Zmiana kroku dopiero po wyjściu o h poza jego przedział,
+// żeby szum na granicy kroku nie powodował ciągłych zmian (a przez to ciągłej wysyłki ekranu)
+constexpr uint8_t speed_quant(int16_t raw, uint8_t prev, uint8_t h)
+{
+    return (prev == 0 || raw + h <= (int16_t)((prev - 1) * 1024 / 10) || raw >= (int16_t)(prev * 1024 / 10 - 1 + h))
+        ? (uint8_t)(1 + raw * 10 / 1024) : prev;
+}
+
 // ---- testy ----
 static_assert(pot_quant(100, 12, 7, 3) == 12, "w kubełku");
 static_assert(pot_quant(93, 12, 7, 3) == 11, "w dół");
@@ -51,3 +59,15 @@ static_assert(bar_scale(127, 127) == 120, "bar max");
 static_assert(bar_scale(1023, 1023) == 120, "bar 10b max");
 static_assert(bar_scale(512, 1023) == 60, "bar środek");
 static_assert(pot_invert(0, 127) == 127, "inwersja");
+
+// ---- testy speed_quant (potencjometr prędkości mastera 1-10, histereza przy granicach kroków) ----
+static_assert(speed_quant(0, 0, 3) == 1, "start dół");
+static_assert(speed_quant(1023, 0, 3) == 10, "start góra");
+static_assert(speed_quant(410, 5, 3) == 5, "w kroku");
+static_assert(speed_quant(409, 5, 3) == 5, "jitter granica dół");
+static_assert(speed_quant(407, 5, 3) == 5, "jitter 407");
+static_assert(speed_quant(406, 5, 3) == 4, "zmiana w dół");
+static_assert(speed_quant(512, 5, 3) == 5, "jitter granica góra");
+static_assert(speed_quant(513, 5, 3) == 5, "jitter 513");
+static_assert(speed_quant(514, 5, 3) == 6, "zmiana w górę");
+static_assert(speed_quant(1023, 10, 3) == 10, "krańce");
