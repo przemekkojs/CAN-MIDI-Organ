@@ -105,9 +105,9 @@ void diag_sec_add(diag_s_t s, uint32_t us)
 }
 
 // Pierwsze DIAG_UNK_MAX ramek o nieznanym ID: "E,ms,rola,UNK,id,dlc,dane-hex"
-#define DIAG_UNK_MAX 6
+#define DIAG_UNK_MAX 4
 
-void diag_unknown(uint16_t id, uint8_t len, const uint8_t *data)
+void diag_unknown(uint16_t id, uint8_t len, const uint8_t *data, uint8_t st, uint8_t nb, uint8_t sidh, uint8_t sidl)
 {
     static uint8_t n;
     if (n >= DIAG_UNK_MAX) return;
@@ -124,6 +124,8 @@ void diag_unknown(uint16_t id, uint8_t len, const uint8_t *data)
     put_P(F("UNK"));
     field_u(id); field_u(len); put(',');
     for (uint8_t i = 0; i < len; i++) put_hex(data[i]);
+    // st: status przed (wyższy nibble) i po odczycie; nb: bufor (bit 7 = flaga nie zgasła sama); SIDH, SIDL
+    put(','); put_hex(st); put(','); put_hex(nb); put(','); put_hex(sidh); put(','); put_hex(sidl);
     line_end();
 }
 

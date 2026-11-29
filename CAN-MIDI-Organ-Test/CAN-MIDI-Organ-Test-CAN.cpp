@@ -167,12 +167,20 @@ bool can_rx(can_frame_t *f)
     for (uint8_t i = 0; i < dlc; i++) f->data[i] = SPI.transfer(0);
     desel();
 
+    // Odczyt bufora powinien sam skasować RXnIF; jeśli flaga została, kasujemy ją jawnie
+    // (inaczej ta sama ramka byłaby czytana w kółko)
+    uint8_t s2 = status();
+    bool stale = (s2 & (1 << n)) != 0;
+    if (stale) {
+        sel(); SPI.transfer(MCP_BITMOD); SPI.transfer(REG_CANINTF); SPI.transfer((uint8_t)(1 << n)); SPI.transfer(0x00); desel();
+    }
+
     if (sidl & 0x08) return false;      // ramka rozszerzona - ignoruj
     f->id = (uint16_t)(((uint16_t)sidh << 3) | (sidl >> 5));
     f->len = dlc;
     can_rx_count++;
     DIAG_FRAME(f->id);
-    DIAG_UNK(f->id, f->len, f->data);
+    DIAG_UNK(f->id, f->len, f->data, (uint8_t)((s << 4) | (s2 & 0x0F)), (uint8_t)(n | (stale ? 0x80 : 0)), sidh, sidl);
 #if SERIAL_DEBUG
     if (++dg_rxq_run > dg_rxq) dg_rxq = dg_rxq_run;
 #endif
