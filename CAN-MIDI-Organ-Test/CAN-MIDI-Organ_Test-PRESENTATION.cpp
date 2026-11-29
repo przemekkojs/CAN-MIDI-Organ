@@ -15,6 +15,9 @@
  *   CR ############   AI
  * Pasek: 12 bloków x 5 stopni = 120. A/I: pełny blok = tak, pusty = nie.
  * Kopia ekranu w RAM - do LCD idą tylko znaki różne od kopii (oszczędność I2C).
+ * Ekran odświeża każda z ramek DISP_A / DISP_B (master wysyła je przy zmianie i jako keepalive).
+ * Diagnostyka: LiquidCrystal_I2C nie zgłasza błędów transmisji, więc i2c_err zostaje 0;
+ * widoczne są tylko timeouty Wire (wire_to) i czas renderu (rend_max).
  */
 
 #define NO_DATA_MS 2000
@@ -26,10 +29,11 @@ static LiquidCrystal_I2C lcd(TEST_LCD_I2C_ADDR, 20, 4);
 
 static char want[4][20];   // ekran docelowy
 static char shown[4][20];  // co jest na LCD
-static uint16_t rx_disp;
-static uint32_t t_last_rx, t_summary;
+static uint32_t t_last_rx, t_last_a;
 static uint8_t state;      // 0 = INITIALISING, 1 = dane, 2 = DISCONNECTED
 
+static uint8_t disp_a[6];      // ostatnie DISP_A
+static bool    have_a;
 static uint8_t combo_hdr[4];   // ostatnie DISP_B
 
 // --- znaki własne --------------------------------------------------------
@@ -75,6 +79,7 @@ static void flush()
             if (want[r][c] == shown[r][c]) { cur = -1; continue; }
             if (cur != (int8_t)c) lcd.setCursor(c, r);
             lcd.write((uint8_t)want[r][c]);
+            DIAG_COUNT(DC_CHARS);
             shown[r][c] = want[r][c];
             cur = (int8_t)(c + 1);
         }
@@ -108,13 +113,26 @@ static void render(const uint8_t *a)
     flush();
 }
 
+// Render + pomiar czasu i timeoutów Wire
+static void redraw()
+{
+#if SERIAL_DEBUG
+    uint32_t t0 = micros();
+#endif
+    render(disp_a);
+    DIAG_COUNT(DC_REND);
+#if SERIAL_DEBUG
+    DIAG_MAX(DM_REND_US, micros() - t0);
+    if (Wire.getWireTimeoutFlag()) { DIAG_COUNT(DC_WIRE_TO); Wire.clearWireTimeoutFlag(); }
+#endif
+}
+
 // --- setup / loop --------------------------------------------------------
 
 void setup_PRESENTATION()
 {
-    DBG_BEGIN(SERIAL_BAUD);
-    DBG_PRINTLN(F("PRESENTATION start"));
-    DBG_PRINT(F("P zworki D6-D9 = ")); DBG_PRINTLN(read_jumper_address());
+    DIAG_BEGIN('P');
+    DIAG_EVENT(F("ADDR"), read_jumper_address(), 0);
 
     Wire.begin();
     Wire.setWireTimeout(3000, true);   // I2C nie może zawiesić pętli (przed lcd.init)
@@ -128,11 +146,11 @@ void setup_PRESENTATION()
 
     while (!can_begin(0x7FE, ID_DISP_A, ID_DISP_A,          // 0x200-0x201
                       0x7FE, ID_DISP_A, ID_DISP_A, ID_DISP_A, ID_DISP_A)) {
-        DBG_PRINTLN(F("P CAN INIT FAIL, retry"));
+        DIAG_EVENT(F("CAN_INIT_FAIL"), 0, 0);
         show_message("CAN INIT FAIL");
         delay(1000);
     }
-    DBG_PRINTLN(F("P CAN OK"));
+    DIAG_EVENT(F("CAN_OK"), 0, 0);
     show_message("INITIALISING ...");
 }
 
@@ -141,36 +159,38 @@ void loop_PRESENTATION()
     uint32_t now = millis();
     can_frame_t f;
     uint8_t n = 0;
+    bool dirty = false;
 
-    can_check_overflow();
-    while (n < 8 && can_rx(&f)) {
-        n++;
-        if (f.id == ID_DISP_B && f.len >= 4) {
-            memcpy(combo_hdr, f.data, 4);
-        } else if (f.id == ID_DISP_A && f.len >= 6) {
-            rx_disp++;
-            t_last_rx = now;
-            state = 1;
-            render(f.data);
+    DIAG_LOOP(now);
+    DIAG_SEC(DS_CAN,
+        can_check_overflow();
+        while (n < 8 && can_rx(&f)) {
+            n++;
+            if (f.id == ID_DISP_B && f.len >= 4) {
+                memcpy(combo_hdr, f.data, 4);
+                t_last_rx = now;
+                if (have_a) { state = 1; dirty = true; }
+            } else if (f.id == ID_DISP_A && f.len >= 6) {
+                memcpy(disp_a, f.data, 6);
+                DIAG_COUNT(DC_DISP_RX);
+                if (have_a) DIAG_MAX(DM_DISP_GAP, now - t_last_a);
+                t_last_a = now;
+                have_a = true;
+                t_last_rx = now;
+                state = 1;
+                dirty = true;
+            }
         }
-    }
+    );
+
+    if (dirty) DIAG_SEC(DS_BUS, redraw());   // jedno odświeżenie na całą porcję ramek
 
     if (state == 1 && now - t_last_rx >= NO_DATA_MS) {
         state = 2;
-        show_message("DISCONNECTED ...");
+        DIAG_SEC(DS_BUS, show_message("DISCONNECTED ..."));
     }
 
-    can_heartbeat(now, 'P');
-
-    if (now - t_summary >= SUMMARY_MS) {
-        t_summary = now;
-        DBG_PRINT(F("P state=")); DBG_PRINT(state);
-        DBG_PRINT(F(" rx_disp=")); DBG_PRINT(rx_disp);
-        DBG_PRINT(F(" rx=")); DBG_PRINT(can_rx_count);
-        DBG_PRINT(F(" ovr=")); DBG_PRINT(can_rx_ovr);
-        DBG_PRINT(F(" tx=")); DBG_PRINT(can_tx_count);
-        DBG_PRINT(F(" busy=")); DBG_PRINTLN(can_tx_busy);
-    }
+    DIAG_SEC(DS_CAN, can_heartbeat(now, 'P'));
 }
 
 #endif

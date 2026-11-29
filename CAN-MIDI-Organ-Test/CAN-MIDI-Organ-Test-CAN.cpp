@@ -17,8 +17,21 @@
 #define REG_CANINTE   0x2B
 #define REG_RXB0CTRL  0x60
 #define REG_RXB1CTRL  0x70
+#define MCP_BITMOD    0x05
+#define REG_TEC       0x1C
+#define REG_REC       0x1D
+#define REG_CANINTF   0x2C
+#define REG_TXB0CTRL  0x30   // TXB1 0x40, TXB2 0x50
 
 uint16_t can_tx_count, can_tx_busy, can_rx_count, can_rx_ovr;
+
+#if SERIAL_DEBUG
+// Okno diagnostyczne (patrz can_diag_window)
+static uint8_t  dg_tec, dg_rec, dg_eflg, dg_rxq, dg_rxq_run;
+static uint16_t dg_err_ev, dg_txerr, dg_mloa, dg_stuck_ms;
+static uint32_t dg_stuck_t0;
+static bool     dg_stuck;
+#endif
 
 static const SPISettings spiCfg(4000000, MSBFIRST, SPI_MODE0);
 
@@ -50,9 +63,24 @@ static void wr_id(uint8_t reg, uint16_t id)
     wr((uint8_t)(reg + 1), (uint8_t)((id & 7) << 5));   // EXIDE = 0: tylko ramki standardowe
 }
 
+// Losowy identyfikator startu (z szumu ADC i micros) - odróżnia restart węzła w heartbeacie
+uint16_t can_boot_id()
+{
+    static uint16_t id;
+    static bool set;
+    if (!set) {
+        uint16_t h = (uint16_t)micros();
+        for (uint8_t i = 0; i < 4; i++) h = (uint16_t)(h * 31u + analogRead(A2) + (analogRead(A3) << 5));
+        id = h;
+        set = true;
+    }
+    return id;
+}
+
 bool can_begin(uint16_t m0, uint16_t f0, uint16_t f1,
                uint16_t m1, uint16_t f2, uint16_t f3, uint16_t f4, uint16_t f5)
 {
+    can_boot_id();
     pinMode(PIN_CAN_CS, OUTPUT);
     digitalWrite(PIN_CAN_CS, HIGH);
     SPI.begin();
@@ -99,6 +127,7 @@ bool can_tx(uint16_t id, const uint8_t *data, uint8_t len)
 
     sel(); SPI.transfer(MCP_RTS | (1 << n)); desel();
     can_tx_count++;
+    DIAG_FRAME(id);
     return true;
 }
 
@@ -109,7 +138,12 @@ bool can_rx(can_frame_t *f)
 
     if (s & 0x01) n = 0;
     else if (s & 0x02) n = 1;
-    else return false;
+    else {
+#if SERIAL_DEBUG
+        dg_rxq_run = 0;
+#endif
+        return false;
+    }
 
     sel();
     SPI.transfer(MCP_READ_RX | (n << 1));
@@ -125,6 +159,10 @@ bool can_rx(can_frame_t *f)
     f->id = (uint16_t)(((uint16_t)sidh << 3) | (sidl >> 5));
     f->len = dlc;
     can_rx_count++;
+    DIAG_FRAME(f->id);
+#if SERIAL_DEBUG
+    if (++dg_rxq_run > dg_rxq) dg_rxq = dg_rxq_run;
+#endif
     return true;
 }
 
@@ -133,6 +171,9 @@ bool can_rx(can_frame_t *f)
 void can_check_overflow()
 {
     uint8_t e = rd(REG_EFLG);
+#if SERIAL_DEBUG
+    dg_eflg |= e;
+#endif
     if (!(e & 0xC0)) return;           // RX1OVR | RX0OVR
     if (e & 0x40) can_rx_ovr++;
     if (e & 0x80) can_rx_ovr++;
@@ -160,5 +201,48 @@ void can_heartbeat(uint32_t now, uint8_t role)
 #endif
     if (now - t < HEARTBEAT_MS) return;
     t = now;
-    can_tx((uint16_t)(ID_HEARTBEAT_BASE + addr), &role, 1);
+    uint16_t boot = can_boot_id();
+    uint8_t d[3] = { role, (uint8_t)boot, (uint8_t)(boot >> 8) };
+    can_tx((uint16_t)(ID_HEARTBEAT_BASE + addr), d, 3);
 }
+
+#if SERIAL_DEBUG
+// Próbkowanie co ~10 ms. TXERR/MLOA liczą próbki, w których flaga była ustawiona
+// (flagi gasną dopiero przy kolejnym żądaniu wysyłki), nie pojedyncze zdarzenia.
+void can_diag_tick(uint32_t now)
+{
+    uint8_t v = rd(REG_TEC); if (v > dg_tec) dg_tec = v;
+    v = rd(REG_REC);         if (v > dg_rec) dg_rec = v;
+
+    bool pending = false;
+    for (uint8_t n = 0; n < 3; n++) {
+        v = rd((uint8_t)(REG_TXB0CTRL + 0x10 * n));
+        if (v & 0x10) dg_txerr++;
+        if (v & 0x20) dg_mloa++;
+        if (v & 0x08) pending = true;   // TXREQ
+    }
+    if (pending) {
+        if (!dg_stuck) { dg_stuck = true; dg_stuck_t0 = now; }
+        uint32_t d = now - dg_stuck_t0;
+        if (d > 65535UL) d = 65535UL;
+        if (d > dg_stuck_ms) dg_stuck_ms = (uint16_t)d;
+    } else {
+        dg_stuck = false;
+    }
+
+    v = rd(REG_CANINTF);
+    if (v & 0xA0) {                      // ERRIF | MERRF
+        dg_err_ev++;
+        sel(); SPI.transfer(MCP_BITMOD); SPI.transfer(REG_CANINTF); SPI.transfer(0xA0); SPI.transfer(0x00); desel();
+    }
+}
+
+void can_diag_window(can_diag_t *out)
+{
+    out->tec = dg_tec; out->rec = dg_rec; out->eflg = dg_eflg;
+    out->err_ev = dg_err_ev; out->txerr = dg_txerr; out->mloa = dg_mloa;
+    out->tx_stuck_ms = dg_stuck_ms; out->rxq = dg_rxq;
+    dg_tec = dg_rec = dg_eflg = dg_rxq = 0;
+    dg_err_ev = dg_txerr = dg_mloa = dg_stuck_ms = 0;
+}
+#endif

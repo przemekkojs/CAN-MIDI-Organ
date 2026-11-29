@@ -10,17 +10,9 @@
 #define MODE 'M'
 #endif
 
-// 1 = komunikaty na Serial, 0 = cisza (dotyczy tylko wypisów)
+// 1 = diagnostyka na Serial (moduł DIAG: linie D/R/E co 1 s), 0 = cisza i brak kodu diagnostyki
+#ifndef SERIAL_DEBUG
 #define SERIAL_DEBUG             0
-
-#if SERIAL_DEBUG
-#define DBG_BEGIN(b)     Serial.begin(b)
-#define DBG_PRINT(...)   Serial.print(__VA_ARGS__)
-#define DBG_PRINTLN(...) Serial.println(__VA_ARGS__)
-#else
-#define DBG_BEGIN(b)     do {} while (0)
-#define DBG_PRINT(...)   do {} while (0)
-#define DBG_PRINTLN(...) do {} while (0)
 #endif
 
 #define SERIAL_BAUD              115200UL
@@ -43,8 +35,6 @@
 #define ID_DISP_B                0x201  // M -> P  [C lo, C hi, I lo, I hi]
 #define ID_HEARTBEAT_BASE        0x700  // + adres, [rola]
 
-#define ANALOG_SWELL1            1      // 0-1023 (A0 LOGIC)
-#define ANALOG_SWELL2            2      // 0-1023 (A1 LOGIC)
 #define ANALOG_CRESC_CNT         3      // licznik kroków u16, zawijany
 
 // Flagi DISP_A
@@ -79,6 +69,21 @@
 #define DISPLAY_MS               100
 #define HEARTBEAT_MS             1000
 #define LOST_MS                  3000
-#define SUMMARY_MS               1000   // podsumowanie na Serial
 #define DEBOUNCE_MS              20
 #define POT_THRESHOLD            3
+
+// Cięcia ruchu (0/inne = zachowanie sprzed optymalizacji, do porównań)
+#ifndef DISP_ON_CHANGE
+#define DISP_ON_CHANGE           1      // 1 = DISP tylko przy zmianie + keepalive; 0 = co DISPLAY_MS
+#endif
+#define DISPLAY_MIN_MS           50     // min. odstęp DISP przy zmianie
+#define DISP_KEEPALIVE_MS        1000   // keepalive DISP (odtwarza ekran PRES po restarcie)
+#ifndef POT_BITS
+#define POT_BITS                 7      // rozdzielczość żaluzji w ramce POTS (10 = pełna)
+#endif
+#define ID_POTS                  0x111  // L -> M  [sw1, sw2]: po 1 bajcie (POT_BITS<=8) lub 2 (lo, hi)
+
+#define DIAG_BUF_SIZE            320    // bufor logowania (tylko SERIAL_DEBUG 1)
+
+#include "CAN-MIDI-Organ-Test-UTIL.h"
+#include "CAN-MIDI-Organ-Test-DIAG.h"
