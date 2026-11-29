@@ -94,9 +94,21 @@ bool can_begin(uint16_t m0, uint16_t f0, uint16_t f1,
     wr(REG_CNF3, 0x02);
 
     // Filtry: RXF0 0x00, RXF1 0x04, RXF2 0x08, RXF3 0x10, RXF4 0x14, RXF5 0x18, RXM0 0x20, RXM1 0x24
-    wr_id(0x20, m0); wr_id(0x24, m1);
-    wr_id(0x00, f0); wr_id(0x04, f1);
-    wr_id(0x08, f2); wr_id(0x10, f3); wr_id(0x14, f4); wr_id(0x18, f5);
+    // Zapis maski/filtrów z odczytem zwrotnym: zera w tych rejestrach = przyjmowanie wszystkiego
+    static const uint8_t fr[8] = { 0x20, 0x24, 0x00, 0x04, 0x08, 0x10, 0x14, 0x18 };
+    const uint16_t fv[8] = { m0, m1, f0, f1, f2, f3, f4, f5 };
+    bool filt_ok = false;
+    for (uint8_t tries = 0; tries < 3 && !filt_ok; tries++) {
+        for (uint8_t i = 0; i < 8; i++) wr_id(fr[i], fv[i]);
+        filt_ok = true;
+        for (uint8_t i = 0; i < 8; i++) {
+            if (rd(fr[i]) != (uint8_t)(fv[i] >> 3) || rd((uint8_t)(fr[i] + 1)) != (uint8_t)((fv[i] & 7) << 5)) {
+                filt_ok = false;
+                DIAG_EVENT(F("FILT_BAD"), fr[i], rd(fr[i]));
+            }
+        }
+    }
+    if (!filt_ok) return false;   // lepiej widoczny CAN_INIT_FAIL niż odbiór wszystkiego
     wr(REG_RXB0CTRL, 0x04);   // RXM=00 (filtry włączone), rollover RXB0 -> RXB1
     wr(REG_RXB1CTRL, 0x00);
     wr(REG_CANINTE, 0x00);    // polling
