@@ -211,6 +211,15 @@ void can_heartbeat(uint32_t now, uint8_t role)
 // (flagi gasną dopiero przy kolejnym żądaniu wysyłki), nie pojedyncze zdarzenia.
 void can_diag_tick(uint32_t now)
 {
+    // Jednorazowy zrzut rejestrów konfiguracji, jedna linia na tick: "E,ms,rola,REG,adres,wartość"
+    static const uint8_t regs[] = {
+        0x00, 0x01, 0x04, 0x05, 0x08, 0x09, 0x10, 0x11, 0x14, 0x15, 0x18, 0x19,   // RXF0-5 (SIDH, SIDL)
+        0x20, 0x21, 0x24, 0x25,                                                   // RXM0, RXM1
+        0x28, 0x29, 0x2A, 0x60, 0x70, 0x0F                                        // CNF3-1, RXB0/1CTRL, CANCTRL
+    };
+    static uint8_t ri;
+    if (ri < sizeof(regs)) { DIAG_EVENT(F("REG"), regs[ri], rd(regs[ri])); ri++; }
+
     uint8_t v = rd(REG_TEC); if (v > dg_tec) dg_tec = v;
     v = rd(REG_REC);         if (v > dg_rec) dg_rec = v;
 
