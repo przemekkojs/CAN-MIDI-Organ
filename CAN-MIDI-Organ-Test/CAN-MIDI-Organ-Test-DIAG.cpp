@@ -104,6 +104,29 @@ void diag_sec_add(diag_s_t s, uint32_t us)
     if (us > ws_max[s]) ws_max[s] = us;
 }
 
+// Pierwsze DIAG_UNK_MAX ramek o nieznanym ID: "E,ms,rola,UNK,id,dlc,dane-hex"
+#define DIAG_UNK_MAX 6
+
+void diag_unknown(uint16_t id, uint8_t len, const uint8_t *data)
+{
+    static uint8_t n;
+    if (n >= DIAG_UNK_MAX) return;
+    switch (id) {
+    case ID_IN_STATE: case ID_IN_ACK: case ID_OUT_SET: case ID_OUT_ACK: case ID_ANALOG:
+    case ID_POTS: case ID_DISP_A: case ID_DISP_B:
+        return;
+    default:
+        if ((id & 0x7F0) == ID_HEARTBEAT_BASE) return;
+    }
+    n++;
+    line_begin('E');
+    field_u(millis()); put(','); put(role_c); put(',');
+    put_P(F("UNK"));
+    field_u(id); field_u(len); put(',');
+    for (uint8_t i = 0; i < len; i++) put_hex(data[i]);
+    line_end();
+}
+
 void diag_frame(uint16_t id)
 {
     uint8_t i;
