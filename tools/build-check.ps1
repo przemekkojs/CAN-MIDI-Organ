@@ -13,3 +13,12 @@ foreach ($m in 77, 76, 80) {
         "{0} dbg={1} flash={2} ram={3}" -f $roles[$m], $d, $flash, $ram
     }
 }
+
+# Moduł MIDI: transport UART i USB (MIDIUSB) tylko na MCU z natywnym USB / drugim UART-em
+foreach ($t in 1, 2) {
+    $flags = "-DMODE=77 -DMIDI_TRANSPORT=$t"
+    $out = & $cli compile --fqbn arduino:avr:leonardo --build-property "compiler.cpp.extra_flags=$flags" $sketch 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) { Write-Host $out; Write-Host "BLAD: Leonardo MIDI_TRANSPORT=$t"; exit 1 }
+    $flash = if ($out -match '(?:Sketch uses|Szkic u\S+) (\d+) ') { $Matches[1] } else { '?' }
+    "Leonardo M midi=$t flash=$flash"
+}

@@ -17,6 +17,26 @@
 
 #define SERIAL_BAUD              115200UL
 
+// Diagnostyka śledcza magistrali CAN (działa tylko przy SERIAL_DEBUG 1; domyślnie wyłączona = brak kodu i RAM):
+//  DIAG_CAN_REGS   1 = po starcie zrzut rejestrów MCP2515 (filtry, maski, CNF, RXBnCTRL): E,...,REG,adres,wartość
+//  DIAG_UNK_FRAMES 1 = log pierwszych ramek o nieznanym ID: E,...,UNK,id,dlc,dane,status,bufor,SIDH,SIDL
+#ifndef DIAG_CAN_REGS
+#define DIAG_CAN_REGS            0
+#endif
+#ifndef DIAG_UNK_FRAMES
+#define DIAG_UNK_FRAMES          0
+#endif
+
+// Transport MIDI (moduł Midi): 0 = brak (atrapy funkcji), 1 = UART DIN 31250 bd (bez biblioteki),
+// 2 = USB-MIDI przez bibliotekę MIDIUSB (tylko MCU z natywnym USB, np. Leonardo/Pro Micro)
+#define MIDI_TR_NONE             0
+#define MIDI_TR_SERIAL           1
+#define MIDI_TR_USB              2
+#ifndef MIDI_TRANSPORT
+#define MIDI_TRANSPORT           MIDI_TR_NONE
+#endif
+#define MIDI_BAUD                31250UL
+
 // Urządzenia I2C
 #define TEST_MCP_I2C_ADDR        0x20   // MCP23017, A0-A2 do GND
 #define TEST_LCD_I2C_ADDR        0x27   // typowo 0x27 lub 0x3F

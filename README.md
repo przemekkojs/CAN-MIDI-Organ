@@ -7,7 +7,7 @@ b) protokołu **CAN** (wymiana informacji między mikrokontrolerami).
 
 Konsola składa się z niezależnych modułów (rejestry, klawiatury, pistony, pomoce, żaluzje i crescendo, prezentacja, dodatki), z których każdy ma własny mikrokontroler. Moduły łączy wspólna magistrala CAN, a centralny moduł (**master**) zamienia zdarzenia z magistrali na komunikaty MIDI i odwrotnie.
 
-Pełna lista urządzeń peryferyjnych znajduje się w rozdziale 8.
+Pełna lista urządzeń peryferyjnych znajduje się w rozdziale 8. Przegląd mikrokontrolerów i urządzeń peryferyjnych do poszczególnych warstw (minimum, dobry wybór, zapas mocy) jest w pliku [DEVICES.md](DEVICES.md).
 
 ## Spis treści
 
@@ -61,7 +61,7 @@ Adresów modułów podrzędnych jest **14** (`0x1`–`0xE`). Dla dużego, symfon
 
 ### 2.2. Architektura testowa
 
-1. **Mikrokontroler główny** (`MODE 'M'`, adres 0) – Arduino Nano – jedyne źródło prawdy: trzyma stan 128 wejść i 128 wyjść, przelicza crescendo, steruje ekranem. MIDI jest na razie wyłączone.
+1. **Mikrokontroler główny** (`MODE 'M'`, adres 0) – Arduino Nano – jedyne źródło prawdy: trzyma stan 128 wejść i 128 wyjść, przelicza crescendo, steruje ekranem. Moduł MIDI jest przygotowany (3.4.5), ale jeszcze nie podłączony do logiki mastera.
 2. **Warstwa prezentacji** (`MODE 'P'`, adres 2) – Arduino Nano + ekran LCD 20x4 – wyświetla wyłącznie to, co przyśle master.
 3. **Warstwa logiki** (`MODE 'L'`, adres 1) – Arduino Nano + potencjometry, enkoder, MCP23017 – bez własnego stanu: zgłasza zmiany wejść i wykonuje polecenia wyjść.
 
@@ -248,7 +248,7 @@ W obecnym okablowaniu testowym: **GPA0–7 = przyciski** (maska `0x00FF`), **GPB
 
 #### 3.4.4. Protokół testowy
 
-Magistrala 500 kbit/s, MCP2515 8 MHz, filtry sprzętowe – każdy węzeł odbiera tylko swoje ramki. Dane dyskretne są potwierdzane i ponawiane co 25 ms (max 20 razy), dane ciągłe idą bez potwierdzeń. `out_bits` w masterze zmienia się dopiero po `OUT_ACK`.
+Magistrala 500 kbit/s, MCP2515 8 MHz, filtry sprzętowe (patrz niżej) – każdy węzeł odbiera tylko swoje ramki. Dane dyskretne są potwierdzane i ponawiane co 25 ms (max 20 razy), dane ciągłe idą bez potwierdzeń. `out_bits` w masterze zmienia się dopiero po `OUT_ACK`.
 
 | ID | Kierunek | Dane |
 |----|----------|------|
@@ -264,9 +264,51 @@ Magistrala 500 kbit/s, MCP2515 8 MHz, filtry sprzętowe – każdy węzeł odbie
 
 Gdy master zobaczy powrót LOGIC (po utracie albo po restarcie wykrytym przez zmianę `boot_id`), zeruje stan wejść i bazę enkodera oraz wysyła ponownie wszystkie słowa wyjść (resync diod). Numer `seq` startuje losowo, więc duplikat ramki jest nieszkodliwy.
 
+**Filtry sprzętowe MCP2515.** MCP2515 ma dwa bufory odbiorcze: RXB0 (maska `RXM0`, filtry `RXF0–1`) i RXB1 (maska `RXM1`, filtry `RXF2–5`). Ramka jest przyjmowana, gdy jej ID zgadza się z którymś filtrem na bitach wybranych przez maskę. Każdy węzeł ustawia własny zestaw w `can_begin()`:
+
+| Węzeł | RXB0: maska → filtry | RXB1: maska → filtry | Przyjmuje |
+|---|---|---|---|
+| Master (M) | `0x7FC` → `0x100`, `0x110` | `0x7F0` → `0x700` (×4) | `0x100–0x103`, `0x110–0x113`, heartbeaty `0x700–0x70F` |
+| Logika (L) | `0x7FF` → `0x101`, `0x102` | `0x7FF` → `0x101`, `0x102` (×2) | tylko `IN_ACK`, `OUT_SET` |
+| Prezentacja (P) | `0x7FE` → `0x200` | `0x7FE` → `0x200` (×4) | `0x200–0x201` (DISP) |
+
+Przyjęte w implementacji ustalenia:
+
+- Przyjmowane są tylko ramki standardowe (11 bit); rozszerzone `can_rx()` pomija. `RXB0CTRL = 0x04` włącza rollover: gdy RXB0 jest zajęty, ramka trafia do RXB1 (bez sprawdzania filtrów RXB1).
+- `can_begin()` po zapisie masek i filtrów czyta je z powrotem i porównuje (do 3 prób). Przy niezgodności zwraca `false` (`CAN_INIT_FAIL`), zamiast po cichu przyjmować wszystko (maska zerowa = brak filtrowania). Uwaga: w trybie normalnym rejestry `RXFn`/`RXMn` odczytują się jako `0`, więc zrzut rejestrów po starcie nie dowodzi, że filtry są puste.
+- Odczyt bufora instrukcją `READ RX BUFFER` powinien sam zgasić flagę `RXnIF`. W praktyce (zaobserwowane w RXB1 przy rollover) flaga potrafiła zostać, więc `can_rx()` czytał w kółko ten sam bufor: do 8 fałszywych „ramek" na pętlę, ok. 90% CPU w sekcji CAN i przepełnienie RX (`ovr`), przez co prawdziwe ramki dochodziły z 100–200 ms opóźnieniem lub ginęły. `can_rx()` sprawdza więc status po odczycie i w razie potrzeby kasuje flagę jawnie (`BITMOD` na `CANINTF`). Po poprawce: `rx` ≈ prawdziwy ruch, `ovr` = 0, pętla mastera ok. 210 µs zamiast ok. 890 µs, a diody przestały gubić naciśnięcia.
+- Node ze starym kodem (bez tej poprawki) nadal cierpi na ten błąd: prawdopodobnie dlatego PRES ze starym kodem pokazywał `DISCONNECTED` przy szybkim naciskaniu przycisków (do potwierdzenia po wgraniu nowego kodu). Wszystkie trzy węzły muszą mieć ten sam kod CAN.
+
 Flagi ograniczające ruch (CONFIG, do porównań przed/po): `DISP_ON_CHANGE` (1 = DISP tylko przy zmianie plus keepalive 1 s, 0 = co 100 ms) i `POT_BITS` (7 = żaluzje w 7 bitach z histerezą `POT_THRESHOLD`, 10 = pełna dokładność). Pomiar bazowy: `DISP_ON_CHANGE 0` i `POT_BITS 10`.
 
-Diagnostyka: `SERIAL_DEBUG` w `CAN-MIDI-Organ-Test-CONFIG.h` – `0` = brak jakichkolwiek komunikatów Serial i kodu diagnostyki (domyślnie), `1` = moduł `DIAG`: co 1 s linia `D,...` (wspólna) i `R,...` (rola), zdarzenia `E,...` (reset, LOST/BACK/RESTART, timeouty); nagłówki kolumn `# D:` / `# R:` na starcie. Logowanie jest nieblokujące (przy pełnym buforze rośnie `drop`). Podłącz każde Nano osobno (115200 bd) i zapisuj wyjście terminala do plików. Najważniejsze kolumny: `tec`/`rec`/`eflg`/`err_ev` (błędy magistrali CAN – narastające TEC/REC to stan error-passive), `tx_stuck` (ms z zawieszonym buforem TX), `ovr` (przepełnienia RX), `lp_max` (najdłuższa iteracja pętli, µs), `ram_min` (wolny RAM), `ack_max` (opóźnienie potwierdzeń). Uwagi: liczniki `tx`, `busy`, `rx`, `ovr` są narastające i 16-bitowe (zawijają się po 65536 – licz różnice modulo 65536), reszta kolumn to okno 1 s. `emit_us` to czas emisji linii (koszt samej diagnostyki, nie wchodzi do `lp_*`). Otwarcie terminala resetuje Nano przez DTR, więc `RST`/`RESTART`/`LOST` zaraz po podłączeniu terminala nie oznaczają awarii. Zdarzenia `RST` i `RESTART` podają `boot_id`, żeby ocenić, jak często się powtarza. Kompilacja roli: `-DMODE=77` (M), `76` (L), `80` (P), diagnostyka: `-DSERIAL_DEBUG=1`; skrypt `tools/build-check.ps1` buduje wszystkie warianty.
+Diagnostyka: `SERIAL_DEBUG` w `CAN-MIDI-Organ-Test-CONFIG.h` – `0` = brak jakichkolwiek komunikatów Serial i kodu diagnostyki (domyślnie), `1` = moduł `DIAG`: co 1 s linia `D,...` (wspólna) i `R,...` (rola), zdarzenia `E,...` (reset, LOST/BACK/RESTART, timeouty); nagłówki kolumn `# D:` / `# R:` na starcie. Logowanie jest nieblokujące (przy pełnym buforze rośnie `drop`). Podłącz każde Nano osobno (115200 bd) i zapisuj wyjście terminala do plików. Najważniejsze kolumny: `tec`/`rec`/`eflg`/`err_ev` (błędy magistrali CAN – narastające TEC/REC to stan error-passive), `tx_stuck` (ms z zawieszonym buforem TX), `ovr` (przepełnienia RX), `lp_max` (najdłuższa iteracja pętli, µs), `ram_min` (wolny RAM), `ack_max` (opóźnienie potwierdzeń). Uwagi: liczniki `tx`, `busy`, `rx`, `ovr` są narastające i 16-bitowe (zawijają się po 65536 – licz różnice modulo 65536), reszta kolumn to okno 1 s. `emit_us` to czas emisji linii (koszt samej diagnostyki, nie wchodzi do `lp_*`). Otwarcie terminala resetuje Nano przez DTR, więc `RST`/`RESTART`/`LOST` zaraz po podłączeniu terminala nie oznaczają awarii. Zdarzenia `RST` i `RESTART` podają `boot_id`, żeby ocenić, jak często się powtarza. Kompilacja roli: `-DMODE=77` (M), `76` (L), `80` (P), diagnostyka: `-DSERIAL_DEBUG=1`; skrypt `tools/build-check.ps1` buduje wszystkie warianty (także warianty modułu MIDI na Leonardo).
+
+Diagnostyka śledcza magistrali CAN ma osobne przełączniki (działają tylko przy `SERIAL_DEBUG 1`, domyślnie `0` = brak kodu): `-DDIAG_CAN_REGS=1` – po starcie zrzut rejestrów MCP2515 (`E,ms,rola,REG,adres,wartość`: filtry, maski, `CNF1–3`, `RXBnCTRL`, `CANCTRL`), `-DDIAG_UNK_FRAMES=1` – log pierwszych 4 ramek o nieznanym ID (`E,ms,rola,UNK,id,dlc,dane,status,bufor,SIDH,SIDL`; `status` = status MCP2515 przed i po odczycie, `bufor` = numer bufora, bit 7 = flaga `RXnIF` nie zgasła sama). Wyłączone oszczędzają na masterze (`SERIAL_DEBUG 1`) ok. 390 B flash i 24 B RAM.
+
+#### 3.4.5. Moduł MIDI
+
+Pliki `CAN-MIDI-Organ-Test-Midi.h` / `.cpp` (w kodzie docelowym `CAN-MIDI-Organ-Midi.h` / `.cpp` – na razie puste). Moduł obsługuje wyłącznie trzy komunikaty kanałowe: **Note Off**, **Note On** i **Control Change**; inne komunikaty są przy odbiorze po cichu pomijane (dotyczy to także SysEx, Pitch Bend i zegara).
+
+| Funkcja | Opis |
+|---|---|
+| `midi_begin()` | Inicjalizacja transportu |
+| `midi_send_note_off(kanał, nuta, velocity)` | Wysłanie Note Off |
+| `midi_send_note_on(kanał, nuta, velocity)` | Wysłanie Note On |
+| `midi_send_cc(kanał, kontroler, wartość)` | Wysłanie Control Change |
+| `midi_flush()` | Wypchnięcie zakolejkowanych danych (potrzebne dla USB) |
+| `midi_receive(&msg)` | `true` = `msg` = następny obsługiwany komunikat (`type`, `channel`, `d1`, `d2`); wołać w pętli do skutku |
+
+Kanały mają numerację 0–15 (kanał MIDI 1 = 0), dane 0–127. Przy odbiorze Note On z velocity 0 jest zwracany jako Note Off. Funkcje wysyłające zwracają `false`, gdy nie ma miejsca w buforze (nigdy nie blokują pętli).
+
+Transport wybiera `MIDI_TRANSPORT` w CONFIG:
+
+| Wartość | Transport | Uwagi |
+|---|---|---|
+| `MIDI_TR_NONE` (0, domyślnie) | brak | Atrapy funkcji, zero kodu i RAM |
+| `MIDI_TR_SERIAL` (1) | UART 31250 bd (DIN) | Własny kod bez biblioteki; odbiór z running status, pomijanie real-time i SysEx. Domyślnie `Serial1` (`MIDI_SERIAL` można nadpisać); na Nano jest tylko `Serial`, zajęty przez diagnostykę |
+| `MIDI_TR_USB` (2) | USB-MIDI | Biblioteka `MIDIUSB`; tylko MCU z natywnym USB (Leonardo, Pro Micro, SAMD). Nano (ATmega328) USB-MIDI nie obsługuje |
+
+Zbudowane i sprawdzone kompilacją na Leonardo (UART: 8404 B flash, USB: 8254 B flash dla całego szkicu mastera); działanie na sprzęcie nie było jeszcze testowane.
 
 ---
 
