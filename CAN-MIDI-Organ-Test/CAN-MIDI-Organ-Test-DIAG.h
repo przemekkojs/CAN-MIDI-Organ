@@ -27,7 +27,9 @@ void diag_max(diag_m_t m, uint32_t v);
 void diag_avg(diag_a_t a, uint32_t v);
 void diag_sec_add(diag_s_t s, uint32_t us);
 void diag_frame(uint16_t can_id);
+void diag_unknown(uint16_t can_id, uint8_t len, const uint8_t *data);
 
+#define DIAG_UNK(id, len, d)    diag_unknown(id, len, d)
 #define DIAG_BEGIN(role)        diag_begin(role)
 #define DIAG_LOOP(now)          diag_loop(now)
 #define DIAG_EVENT(code, a, b)  diag_event(code, (int32_t)(a), (int32_t)(b))
@@ -39,6 +41,7 @@ void diag_frame(uint16_t can_id);
 
 #else
 
+#define DIAG_UNK(id, len, d)    do {} while (0)
 #define DIAG_BEGIN(role)        do {} while (0)
 #define DIAG_LOOP(now)          do {} while (0)
 #define DIAG_EVENT(code, a, b)  do {} while (0)
