@@ -160,6 +160,7 @@ bool can_rx(can_frame_t *f)
     f->len = dlc;
     can_rx_count++;
     DIAG_FRAME(f->id);
+    DIAG_UNK(f->id, f->len, f->data);
 #if SERIAL_DEBUG
     if (++dg_rxq_run > dg_rxq) dg_rxq = dg_rxq_run;
 #endif
