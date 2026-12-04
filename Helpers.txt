@@ -1,0 +1,57 @@
++- +- +- +-			 8
+X				 1
+S				 1
+0 1 2 3 4 5 6 7 8 9		10
+10 100 1000 (+)			 4
+10 100 1000 (-)			 4
+CR+ CR- CRS CRL CRA CRI		 6
+SW1A SW1I			 2
+SW2A SW2I			 2
+SW3A SW3I			 2
+WJ WM WO WP WA WF WT (all)	 7
+WJ WM WO WP WA WF WT (man1)	 7
+WJ WM WO WP WA WF WT (man2)	 7
+WJ WM WO WP WA WF WT (man3)	 7
+WJ WM WO WP WA WF WT (ped)	 7
+P MP MF FF TT			 5
+III II I (/Ped)			 3
+III II   (/I)			 2
+III      (/II)			 1
+Sup Sub  (III)			 2
+Sup Sub  (II)			 2
+Sup Sub  (I)			 2
+I II III (Tr)			 3
+===========================    ===
+				95
+
+========================
+== TOP PISTONS == x86 ==
+========================
+    |     |	          |	        |	  |	    | WJ WM WO WP WA WF WT <(a) | 	    |	     | 			|		|     |
+    |     | 0 1  2  3  4  |   10-   10+ | CR- CR+ |=========| WJ WM WO WP WA WF WT <(1) | SW1A SW2I | CR_SPD | III/II		| III-Sb III-Sp	|     |
+- + | X S | 5 6  7  8  9  |  100-  100+ | CRS CRL |== LCD ==| WJ WM WO WP WA WF WT <(2) | SW2A SW2I | T1_SPD | III/I  II/I	| II-Sb  II-Sp	| - + |
+    |     | P MP MF FF TT | 1000- 1000+ | CRA CRI |=========| WJ WM WO WP WA WF WT <(3) | SW3A SW3I | T2_SPD | III/P  II/P  I/P	| I-Sb   I-Sp	|     |
+    |     |	          |	        |	  |	    | WJ WM WO WP WA WF WT <(p) |	    |	     |			|		|     |
+
+========================
+== MID PISTONS == x22 ==
+========================
+
+- + | X S | 0 1 2 3 4 | 5 6 7 8 9 | WJ(a) WM(a) WO(a) WP(a) | CRA | TT | - + |
+
+========================
+== LEG PISTONS == x29 ==
+========================
+
+WM(a)	WJ(I)	WA(3)	WA(2)	WA(1)	WA(P)	|========|========|========|	WF(P)	WF(1)	WF(2)	WF(3)	|
+WO(a)	WP(a)	III/P	II/P	I/P	CRA	|== CR ==|== S2 ==|== S1 ==|	II/I	III/I	III/II	EMPTY	|
+P	MP	MF	FF	TT	S-	|========|========|========|	S+	WT(2)	WT(3)	WT(A)	|
+
+====================================================
+===================== SUMMARY ======================
+====================================================
+TOTAL A/B ENCODERS:		  1   ( 0 |  0 |  1)
+TOTAL POTENTIOMETERS:		  5   ( 3 |  0 |  2)
+TOTAL I/Os:			  137 (86 | 22 | 29)
+TOTAL IN  SHIFT REGISTERS NEEDED: 18  (144x)
+TOTAL OUT SHIFR REGISTERS NEEDED: 18  (144x)
