@@ -1,6 +1,6 @@
 <mxfile host="65bd71144e" scale="5" border="0">
     <diagram id="Ii3XSLdlRFyFWUr6dj9U" name="Main">
-        <mxGraphModel grid="1" page="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" pageScale="1" pageWidth="827" pageHeight="1169" math="0" shadow="0" measureScale="5">
+        <mxGraphModel dx="2055" dy="1186" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="827" pageHeight="1169" measureScale="5" math="0" shadow="0">
             <root>
                 <mxCell id="0"/>
                 <mxCell id="1" parent="0"/>
@@ -7252,13 +7252,10 @@
         </mxGraphModel>
     </diagram>
     <diagram id="mHwUVVfZab_c0Y2bfiHw" name="74HC165-Btns-8x">
-        <mxGraphModel dx="436" dy="259" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="850" pageHeight="1100" math="0" shadow="0">
+        <mxGraphModel dx="1130" dy="653" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="850" pageHeight="1100" math="0" shadow="0">
             <root>
                 <mxCell id="L9Pqr4mC4eIhBqBm39pc-0"/>
                 <mxCell id="L9Pqr4mC4eIhBqBm39pc-1" parent="L9Pqr4mC4eIhBqBm39pc-0"/>
-                <mxCell id="geJL-uG6ThUb06e4oIRT-0" parent="L9Pqr4mC4eIhBqBm39pc-1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;" value="" vertex="1">
-                    <mxGeometry height="400" width="400" as="geometry"/>
-                </mxCell>
                 <mxCell id="geJL-uG6ThUb06e4oIRT-1" edge="1" parent="L9Pqr4mC4eIhBqBm39pc-1" source="geJL-uG6ThUb06e4oIRT-145" style="endArrow=none;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;" target="geJL-uG6ThUb06e4oIRT-114" value="">
                     <mxGeometry height="50" relative="1" width="50" as="geometry">
                         <Array as="points">
@@ -9165,13 +9162,10 @@
         </mxGraphModel>
     </diagram>
     <diagram id="zTgWGmUBigw0mmIm1YnS" name="74HC595-LEDs-8x">
-        <mxGraphModel dx="430" dy="255" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="850" pageHeight="1100" math="0" shadow="0">
+        <mxGraphModel dx="1356" dy="783" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="850" pageHeight="1100" math="0" shadow="0">
             <root>
                 <mxCell id="6cYTpW3oaIjof4hsQY_B-0"/>
                 <mxCell id="6cYTpW3oaIjof4hsQY_B-1" parent="6cYTpW3oaIjof4hsQY_B-0"/>
-                <mxCell id="ySFcibGjVzToRRJNwEDd-236" parent="6cYTpW3oaIjof4hsQY_B-1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;" value="" vertex="1">
-                    <mxGeometry height="320" width="400" as="geometry"/>
-                </mxCell>
                 <mxCell id="ySFcibGjVzToRRJNwEDd-67" connectable="0" parent="6cYTpW3oaIjof4hsQY_B-1" style="group;rotation=-180;" value="" vertex="1">
                     <mxGeometry height="110" width="80" x="150" y="135" as="geometry"/>
                 </mxCell>
